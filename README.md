@@ -158,6 +158,31 @@ docs/DONANIM-REHBERI.md       Çanak/LNB/tuner/SAT>IP/TV bağlantı rehberi
 Fizik sınırı aynı: spektrum taraması sinyali **bulur**, kanal çözümü
 SAT>IP/USB tuner yoluyladır; LNB beslemesi (bias-tee/enjektör) gerekir.
 
+## v5 — Kendi DVB-S2 demodülatörümüz: görüntü IQ'dan çözülüyor (2026-12-27)
+
+Özel teknoloji zinciri tamamlandı ve uçtan uca doğrulandı (`tools/dvbs2.py`,
+`tools/dvbs2_tables.py`, `tools/test_dvbs2.py`, `tools/demo_goruntu.py`):
+
+- **TX referansı:** BBHEADER (yansıtmalı CRC-8, poly 0xAB) → BB scrambler →
+  BCH (GF(2¹⁶), Berlekamp-Massey) → LDPC (standart normal frame tabloları,
+  11 oran: 1/4…9/10) → sembol karıştırıcı → PLHEADER → RRC QPSK dalga formu.
+- **RX demodülatör:** matched filter → CFO kestirimi (4. kuvvet FFT) →
+  kaba zamanlama (güç varyansı ölçütü) → Gardner zamanlama + 4. kuvvet PLL →
+  PLHEADER korelasyon senkronu (kare kare faz/sektör düzeltmesi) →
+  LLR (gürültü kestirimli) → LDPC min-sum → BCH düzeltme → descramble → TS.
+- **Testler:** GF minpoly 12/12; BCH t=8/10/12 (0/1/t hata) OK; LDPC AWGN
+  Es/N0=4,5 dB'de bile birebir; IQ döngüsü temiz + SNR 12 dB/CFO 1500 Hz +
+  SNR 9 dB/CFO −3000 Hz/25 ppm — üçü de **bayt bayt birebir TS**.
+- **Görüntü demosu:** 320×180 PNG (48.945 bayt, 9 çerçeve) SNR 10 dB,
+  CFO +2000 Hz, 20 ppm bozulmayla IQ'ya gömüldü ve çözüldü —
+  SHA-256 birebir (`samples/cozulmus-goruntu.png`). Çalıştır:
+  `python3 tools/demo_goruntu.py` (saf Python referansı; yavaş ama kanıt).
+
+Fizik sınırları aynı: demodülatör RTL-SDR'ın LNB IF bandındaki (950–2150 MHz)
+IQ akışını, SAT>IP/USB tuner TS akışını veya IQ dosyasını çözer. Sonraki adım:
+bu zincirin Android/Kotlin'e taşınması (`domain/dvbs2/`). Ayrıntı:
+`docs/DVBS2-ALTYAPI.md`.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)
