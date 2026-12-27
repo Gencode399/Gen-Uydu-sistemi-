@@ -121,6 +121,33 @@
       açılır, VLC/Kodi ile <b>/channels.m3u</b> oynatılır. Kulaklık jakı uydu sinyali için kullanılamaz
       (ses çıkışıdır); sinyal çanak+LNB yoluyla gelir.</p>
     </div>
+
+    <div class="card">
+      <h2>GenDL Scripti (Kendi Dilimiz — Demo)</h2>
+      <p class="muted">Uydu/frekans/kanal tanimlarini bizim dilimizde yazin, tek dokunusla listeye isleyin.
+      Android'de: Ayarlar → GenDL Scripti Yukle.</p>
+      <textarea id="gendlText" rows="9" style="width:100%;background:#0B1424;color:#E8EEF7;border:1px solid #22345c;border-radius:8px;padding:10px;font-family:monospace;font-size:13px">uydu "Turksat 42E" konum 42E {
+  transponder 11794 V 30000 FEC 3/4 "TRT HD Paketi" {
+    kanal "TRT 1 HD" favori
+    kanal "TRT Spor HD"
+  }
+  transponder 12207 H 27500 FEC 3/4 "ATV" {
+    kanal "ATV HD"
+  }
+}</textarea>
+      <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+        <button class="primary" id="btnGendl">Scripti Calistir</button>
+        <span class="muted" id="gendlMsg">Hazir.</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>GenLP Protokolu (Ozel Binary Cerceve)</h2>
+      <p class="muted">Tablet ↔ TV arasinda bizim protokolumuz: "GU" magic + tip + sira + payload + CRC16.
+      Android'de Ayarlar → GenLP Sunucusu (TCP 9090) bunu calistirir.</p>
+      <button class="primary" id="btnGenlp">HELLO Frame'i Uret</button>
+      <pre id="genlpOut" style="background:#0B1424;border-radius:8px;padding:10px;overflow:auto;font-size:12px;color:#4FC3F7"></pre>
+    </div>
   </div>
 
   <aside class="panel">
@@ -265,6 +292,44 @@ $('btnSdr').onclick = async ()=>{
   }
   save(); renderTps();
   $('sdrMsg').textContent = `Bulundu: ${added} yeni transponder (11794 V, 12207 H) \u2014 Frekanslar listesine eklendi.`;
+};
+
+// GenDL demo (mini parser)
+function runGenDlDemo(){
+  const txt=$('gendlText').value; let tp=null, addedTp=0, addedCh=0;
+  for(const raw of txt.split('\n')){
+    const line=raw.trim(); if(!line || line.startsWith('#')) continue;
+    if(line==='}'){ tp=null; continue; }
+    let m;
+    if(m=line.match(/^uydu\s+"([^"]+)"/)){ continue; }
+    if(m=line.match(/^transponder\s+(\d+)\s+([VH])\s+(\d+)(?:\s+FEC\s+(\S+))?(?:\s+"([^"]*)")?\s*(\{)?/)){
+      let found=tps.find(t=>t.freq===+m[1] && t.pol===m[2]);
+      if(!found){ found={freq:+m[1],pol:m[2],sr:+m[3],fec:m[4]||'AUTO',name:m[5]||'',chans:[]}; tps.push(found); addedTp++; }
+      tp = m[6] ? found : null;
+      continue;
+    }
+    if(m=line.match(/^kanal\s+"([^"]+)"/) && tp){
+      if(!chans.some(c=>c.name===m[1])){
+        chans.push({id:Date.now()+Math.random(), num:chans.length?Math.max(...chans.map(c=>c.num))+1:1, name:m[1], freq:tp.freq, pol:tp.pol, sr:tp.sr, fav:/favori/.test(line)});
+        addedCh++;
+      }
+    }
+  }
+  save(); renderTps(); renderChans();
+  $('gendlMsg').textContent='Script uygulandi: '+addedTp+' frekans, '+addedCh+' kanal eklendi.';
+}
+$('btnGendl').onclick=runGenDlDemo;
+// GenLP demo
+function crc16(bytes){let crc=0xFFFF;for(const b of bytes){crc^=b<<8;for(let i=0;i<8;i++){crc=(crc&0x8000)?(((crc<<1)^0x1021)&0xFFFF):((crc<<1)&0xFFFF);}}return crc;}
+function genlpFrame(type,seq,payloadStr){
+  const p=[...new TextEncoder().encode(payloadStr)];
+  const body=[0x47,0x55,1,type,(p.length>>>24)&255,(p.length>>>16)&255,(p.length>>>8)&255,p.length&255,(seq>>>24)&255,(seq>>>16)&255,(seq>>>8)&255,seq&255,...p];
+  const crc=crc16(body); body.push((crc>>8)&255,crc&255); return body;
+}
+$('btnGenlp').onclick=()=>{
+  const f=genlpFrame(1,1,'tablet');
+  const hex=f.map(b=>b.toString(16).padStart(2,'0')).join(' ');
+  $('genlpOut').textContent='HELLO frame ('+f.length+' bayt):\n'+hex+'\n"GU" magic + versiyon + tip + boy + sira + "tablet" + CRC16';
 };
 
 function tick(){ $('hdrClock').textContent = new Date().toLocaleString('tr-TR',{day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'}); }

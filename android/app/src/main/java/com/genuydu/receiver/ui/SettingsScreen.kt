@@ -29,7 +29,10 @@ import androidx.compose.ui.unit.sp
 import android.os.Handler
 import android.os.Looper
 import com.genuydu.receiver.data.SettingsKeys
+import com.genuydu.receiver.domain.GenDlApplier
+import com.genuydu.receiver.domain.GenDlParser
 import com.genuydu.receiver.domain.LanDiscovery
+import com.genuydu.receiver.fm.FmRadioHelper
 import com.genuydu.receiver.usb.UsbTunerManager
 
 @Composable
@@ -47,6 +50,9 @@ fun SettingsScreen(state: ReceiverState) {
     var discoveredText by remember { mutableStateOf("") }
     var discoveredServers by remember { mutableStateOf<List<LanDiscovery.DiscoveredServer>>(emptyList()) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var genLpRunning by remember { mutableStateOf(state.genLpServer.running) }
+    var genInfo by remember { mutableStateOf("") }
+    var fmInfo by remember { mutableStateOf("") }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -75,6 +81,25 @@ fun SettingsScreen(state: ReceiverState) {
                 backupMessage = "Geri yüklendi: $count kanal eklendi."
             }.onFailure {
                 backupMessage = "Geri yükleme başarısız: ${it.message}"
+            }
+        }
+    }
+
+    val genDlLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()
+                    ?.use { it.readText() } ?: error("Dosya okunamadi")
+                val script = GenDlParser.parse(text)
+                val result = GenDlApplier.apply(state.db, script)
+                state.refresh()
+                genInfo = "GenDL uygulandi: ${result.satellitesAdded} uydu, " +
+                    "${result.transpondersAdded} frekans, ${result.channelsAdded} kanal eklendi." +
+                    if (result.satipHost.isNotBlank()) " SAT>IP: ${result.satipHost}" else ""
+            }.onFailure {
+                genInfo = "GenDL hatasi: ${it.message}"
             }
         }
     }
@@ -274,6 +299,78 @@ fun SettingsScreen(state: ReceiverState) {
                     satipPort = srv.port.toString()
                     Toast.makeText(context, "Kaydedildi: ${srv.host}", Toast.LENGTH_SHORT).show()
                 }) { Text("Kullan: ${srv.host}") }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "GenDL Scripti (Ozel Dilimiz)") {
+            Text(
+                "Kendi dilimizde yazilmis scriptle uydu/frekans/kanal tanimlarini tek dosyada yukleyin. " +
+                    "Ornek: samples/ornek.genuz (bkz. docs/GENUZ-ALTYAPI.md).",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                genDlLauncher.launch(arrayOf("*/*"))
+            }) { Text(".genuz Scripti Yukle") }
+            if (genInfo.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(genInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "GenLP Sunucusu (Ozel Protokol, TCP 9090)") {
+            Text(
+                "Tablet-TV arasi ozel binary protokolumuz. TV tarafindaki istemci " +
+                    "(ornek istemci mantigi repoda: tools/genlp.py) bu porta baglanir; " +
+                    "kanal listesi ve TS akisi ozel cercevelerle tasinir.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row {
+                Button(onClick = {
+                    val ok = state.genLpServer.start()
+                    genLpRunning = state.genLpServer.running
+                    genInfo = if (ok) "GenLP calisiyor (port 9090)." else "GenLP acilamadi (port mesgul?)."
+                }) { Text("GenLP Baslat") }
+                Spacer(Modifier.width(10.dp))
+                Button(onClick = {
+                    state.genLpServer.stop()
+                    genLpRunning = false
+                    genInfo = "GenLP durduruldu."
+                }) { Text("Durdur") }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (genLpRunning) "Durum: GenLP calisiyor (TCP 9090)" else "Durum: GenLP kapali",
+                fontSize = 13.sp, fontWeight = FontWeight.Bold
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "FM Radyo (Kulaklik Anteniyle)") {
+            Text(
+                "Cihazda FM cipi varsa kulaklik kablosu anten gorevi gorur ve internetsiz " +
+                    "FM yayinlari alinir. Uydu TV bandi farklidir; FM yalnizca radyo kanallarini alir.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row {
+                Button(onClick = {
+                    fmInfo = FmRadioHelper.describe(context)
+                }) { Text("Destegi Denetle") }
+                Spacer(Modifier.width(10.dp))
+                Button(onClick = {
+                    fmInfo = FmRadioHelper.openFmApp(context)
+                }) { Text("FM Radyoyu Ac") }
+            }
+            if (fmInfo.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(fmInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary, lineHeight = 17.sp)
             }
         }
 

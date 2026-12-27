@@ -125,6 +125,17 @@ docs/DONANIM-REHBERI.md       Çanak/LNB/tuner/SAT>IP/TV bağlantı rehberi
   Kulaklık jakının uydu alamayacağının sayısal açıklaması ve mimari için:
   [docs/TEK-KABLO-SDR.md](docs/TEK-KABLO-SDR.md)
 
+## v3 — Kendi dilimiz + kendi protokolümüz
+
+- **GenDL** (`samples/ornek.genuz`): Uydu/frekans/kanal tanımlarını kendi
+  script dilimizde yazın, Ayarlar'dan tek dokunuşla yükleyin.
+  Ayrıştırıcı Kotlin + Python aynası, testli (`tools/test_genuz.py`).
+- **GenLP** (TCP 9090): Tablet↔TV arası özel binary protokol
+  ("GU" magic + CRC16); kanal listesi ve TS akışı kendi çerçevelerimizle.
+- **FM Radyo**: Cihazda FM çipi varsa kulaklık kablosu anteniyle
+  internetsiz radyo (Ayarlar → FM Radyo).
+- Betim: [docs/GENUZ-ALTYAPI.md](docs/GENUZ-ALTYAPI.md)
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)

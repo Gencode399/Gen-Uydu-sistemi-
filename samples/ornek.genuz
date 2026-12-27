@@ -1,0 +1,26 @@
+# Gen Uydu ornek scripti — bunu tablette acip gomulebilirsiniz:
+# Ayarlar > GenDL Script Yukle
+# Bicim: uydu -> transponder -> kanal bloklari (bkz. docs/GENUZ-ALTYAPI.md)
+
+uydu "Turksat 42E" konum 42E diseqc 1 {
+  transponder 11794 V 30000 FEC 3/4 "TRT HD Paketi" {
+    kanal "TRT 1 HD" favori
+    kanal "TRT Spor HD"
+    kanal "TRT Belgesel HD"
+    kanal "TRT Haber HD"
+  }
+  transponder 11767 V 15000 FEC 3/4 "TRT 4K" {
+    kanal "TRT 4K"
+  }
+  transponder 12207 H 27500 FEC 3/4 "ATV" {
+    kanal "ATV HD" favori
+  }
+  transponder 12015 H 27500 FEC 3/4 "Star TV" {
+    kanal "Star TV HD"
+  }
+  transponder 12245 H 27500 FEC 5/6 "Kanal D" {
+    kanal "Kanal D HD" favori
+  }
+}
+
+kaynak satip 192.168.1.50 554
