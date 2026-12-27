@@ -1,1 +1,128 @@
-# Gen-Uydu-sistemi-
+# Gen Uydu — Internetsiz Android Uydu Alıcı Sistemi
+
+Kendi evinizde, **internetsiz**, bir Android tablet/telefon (ya da Android TV kutusu) ile
+çalışan uydu alıcı yazılımı. Kullanıcı uyduları ve **frekansları (transponder) kendi girer**,
+uygulama tarar, kanalları cihazın içine kaydeder ve kumanda/zap deneyimiyle izletir.
+
+> **Açık ve dürüst not:** Tablet tek başına uydu sinyali (Ku bandı, ~11 GHz) alamaz;
+> bunun için çanak anten + LNB + DVB-S2 tuner donanımı şarttır (fizik kuralı).
+> Bu uygulama o donanımı **yöneten beyindir**: frekansları saklar, tarar (PAT/PMT/SDT),
+> kanal listesini kurar, SAT>IP/USB tunerden gerçek yayını oynatır.
+> Tuner yokken **sanal modda** tüm menüler, frekans düzenleme, tarama ve kanal yönetimi
+> aynen çalışır — böylece sistemi tünersiz de deneyip kurabilirsiniz.
+> Ayrıntı: [docs/DONANIM-REHBERI.md](docs/DONANIM-REHBERI.md)
+
+## Çalışma modları (4 yol)
+
+| Mod | Ne gerekir | Ne yapar | İnternet |
+|---|---|---|---|
+| **Sanal Tarama** | Hiçbir donanım | Hazır frekans listesinden örnek kanalları üretir; tüm ekranlar çalışır | Hayır |
+| **TS Dosyası** | Bir `.ts` kaydı (USB/Bluetooth ile atılan) | PAT/PMT/SDT/EIT çözümleyip gerçek kanal listesi çıkarır | Hayır |
+| **SAT>IP** | Evde SAT>IP sunucusu (tunerli kutu/router) + aynı Wi-Fi/LAN | RTSP ile tune olur, RTP/UDP TS akışını çözer, ExoPlayer ile oynatır | Hayır (sadece ev ağı) |
+| **USB Tuner** | Desteklenen USB DVB-S2 tuner + OTG | USB üzerinden TS akışını okur, tarar ve oynatır (cihaza/stream moduna bağlı) | Hayır |
+
+## Ekranlar
+
+- **Canlı TV** — Büyük oynatıcı, kanal bilgi bandı (isim, sağlayıcı, o anki program),
+  CH±, favori, kumanda tuş takımı (numara çevirip OK), kanal hızlı listesi.
+- **Kanallar** — Arama (isim/yayıncı/numara), favoriler filtresi, kilit (PIN), silme.
+- **Tarama** — Kaynak seçimi (Sanal / TS Dosyası / SAT>IP / USB), uydu+transponder
+  işaretleme, ilerleme göstergesi ve iptal.
+- **Frekanslar** — Kendi uydunuzu ekleyin, frekans yükleyin/düzenleyin
+  (MHz, polarizasyon H/V, sembol oranı, FEC), hazır listeyi tek dokunuşla yükleyin.
+- **Ayarlar** — PIN kilidi, SAT>IP sunucu adresi, USB tuner durumu,
+  kanal listesi **yedekle/geri yükle** (JSON, internetsiz taşıma).
+
+## Hazır frekanslar (ilk kurulum)
+
+Türksat 42°E için güncel listelerden alınan başlangıç değerleri gömülüdür.
+Örnekler (ara sıra değişir; uygulama içinden düzenlenebilir):
+
+| Frekans | Pol | SR | FEC | İçerik |
+|---|---|---|---|---|
+| 11794 | V | 30000 | 3/4 | TRT HD paketi (TRT 1 HD, TRT Spor HD, TRT Belgesel…) |
+| 11767 | V | 15000 | 3/4 | TRT 4K |
+| 11958 | V | 27500 | 5/6 | TRT SD paketi (yedek) |
+| 12380 | V | 27500 | 3/4 | Otomatik arama / şebeke |
+| 12207 | H | 27500 | 3/4 | ATV HD |
+| 12015 | H | 27500 | 3/4 | Star TV HD, TLC HD |
+| 12245 | H | 27500 | 5/6 | Kanal D HD |
+| 12303 | V | 27500 | 3/4 | Show TV HD, Habertürk HD |
+| 12034 | V | 27500 | 3/4 | CNN Türk, Haber Global |
+| 12423 | H | 30000 | 3/4 | Meltem TV |
+
+Kaynaklar: [TRT resmi frekans sayfası](https://www.trt1.com.tr/frekans) ·
+[DonanımHaber Türksat 42E listesi](https://www.donanimhaber.com/turksat-42e-frekans-listesi-guncel-tum-kanallar--161497) ·
+[TRT 1 HD frekansı](https://uydufrekanslari.tr/kanal/trt-1-hd).
+Ayrıca Eutelsat 7°E, Hotbird 13°E, Astra 19.2°E, AzerSpace 46°E için örnek transponderlar hazırdır.
+
+## Kurulum (APK derleme)
+
+Gradle wrapper projeye gömülüdür; Android Studio ile tek tık:
+
+1. [Android Studio](https://developer.android.com/studio) kurun (JDK 17 gömülü gelir).
+2. Bu repoyu açın: `android/` klasörünü proje olarak açın.
+3. Sync bitince **Run ▶** ile tablete/telefona yükleyin (USB hata ayıklama veya kablosuz).
+   Ya da **Build → Build APK(s)**.
+
+Komut satırından:
+
+```bash
+cd android
+./gradlew :app:assembleDebug
+# APK: android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Minimum Android 8 (API 26). Tablet, telefon ve Android TV kutularında çalışır.
+İlk açılışta hazır uydu/frekans/kanal listesi cihazın içine yüklenir (internetsiz).
+
+## TS motoru testi (internetsiz kanıt)
+
+MPEG-TS kanal bulma motoru (`TsParser`) hem Kotlin hem Python'da birebir yazıldı;
+Python sürümüyle sentetik yayında doğrulandı:
+
+```bash
+python3 tools/make_sample_ts.py samples/ornek-trt-kanallari.ts   # örnek yayın üret
+python3 tools/test_tsparser.py                                   # 5/5 test geçer
+```
+
+`tools/test_tsparser.py` PAT→PMT eşlemesini, SDT kanal isimlerini (TRT 1 HD…),
+PID'leri ve EIT "şu an yayında" bilgisini doğrular.
+Aynı test Kotlin'de: `android/app/src/test/.../TsParserTest.kt`
+(`./gradlew :app:testDebugUnitTest`).
+
+**Uygulamada deneme:** `samples/ornek-trt-kanallari.ts` dosyasını tablete atın →
+Tarama → *TS Dosyası* → dosyayı seçin → kanallar (TRT 1 HD, TRT Haber HD,
+TRT Belgesel HD, Kanal 7 HD) listenize eklenir. Dosya sahte video baytları içerir;
+amaç kanal keşfi mantığını gerçek formatta kanıtlamaktır.
+
+## Proje yapısı
+
+```
+android/                      Android uygulaması (Kotlin + Compose + Media3)
+  app/src/main/java/com/genuydu/receiver/
+    MainActivity.kt           Sekmeli kabuk (Canlı TV/Kanallar/Tarama/Frekanslar/Ayarlar)
+    data/  Models, Presets (hazır frekanslar), UyduDb (cihaz içi SQLite)
+    domain/ TsParser (PAT/PMT/SDT/EIT), SatIp (RTSP+RTP), ScanEngine (4 kaynak)
+    usb/    UsbTunerManager + UsbTsStream + QueueDataSource
+    player/ PlayerController (ExoPlayer: RTSP/HLS/TS/USB)
+    ui/     Ekranlar + ReceiverState + tema
+tools/                        Python TS motoru kopyası + örnek yayın üretici + testler
+samples/                      Örnek .ts dosyası (uygulamada test için)
+web-demo/                     Tarayıcı önizlemesi (arayüz demosu, localStorage)
+docs/DONANIM-REHBERI.md       Çanak/LNB/tuner/SAT>IP/TV bağlantı rehberi
+```
+
+## Yol haritası
+
+- Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)
+- Tam EPG (EIT schedule) ve zaman kaydırma (timeshift)
+- DiSEqC 1.0/1.1 tam çoklu LNB desteği, motor anten (USALS)
+- NIT şebeke taraması (tek frekanstan tüm paket)
+- Radyo kanalları sekmesi
+
+## Lisans / not
+
+Eğitim ve kişisel kullanım içindir. Şifreli (pay TV) yayınlar bu yazılımla açılamaz;
+yalnızca şifresiz (FTA) yayınlar ve kendi ev ağınızdaki kaynaklar desteklenir.
+Frekans bilgileri değişiklik gösterebilir; yayıncı listelerinden doğrulayın.

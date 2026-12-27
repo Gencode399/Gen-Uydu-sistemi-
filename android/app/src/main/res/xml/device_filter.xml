@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  USB tuner tani filtreleri. Cihaza gore degisir; yaygin DVB vendor'lari:
+  Realtek (0x0bda), ITE (0x048d), Afatech (0x1b80), MSTAR (0x1b80 sonrasi),
+  TBS (0x734c), Cinergy/DiBcom (0x10b8). Bos oge "hepsi" demektir; burada
+  izin ekranini sadece tuner olasi cihalar icin gosteriyoruz.
+-->
+<resources>
+    <usb-device vendor-id="0x0bda" />
+    <usb-device vendor-id="0x048d" />
+    <usb-device vendor-id="0x1b80" />
+    <usb-device vendor-id="0x734c" />
+    <usb-device vendor-id="0x10b8" />
+    <usb-device vendor-id="0x18b4" />
+    <usb-device class="255" subclass="0" protocol="0" />
+</resources>

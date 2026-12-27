@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gen Uydu — Tarayıcı Önizlemesi</title>
+<style>
+  :root{
+    --bg:#070D18; --surface:#0E1830; --surface2:#16233F; --text:#E8EEF7;
+    --muted:#A9BCD6; --primary:#4FC3F7; --amber:#FFB300; --line:#22345c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+  header{display:flex;align-items:center;gap:14px;padding:10px 16px;background:#0B1424;border-bottom:1px solid var(--line)}
+  .logo{background:var(--amber);color:#1A1200;font-weight:900;letter-spacing:1px;padding:6px 12px;border-radius:8px;font-size:15px}
+  header .who{flex:1}.who b{font-size:16px}.who small{display:block;color:var(--muted);font-size:11px}
+  .badge{display:inline-block;font-size:10px;font-weight:800;color:#000;background:#8E9BB5;border-radius:4px;padding:2px 6px}
+  main{display:grid;grid-template-columns:1fr 340px;gap:0;min-height:calc(100vh - 57px)}
+  @media (max-width:900px){ main{grid-template-columns:1fr} }
+  .stage{position:relative;background:#000;min-height:420px;display:flex;flex-direction:column}
+  .slate{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;
+    background:radial-gradient(ellipse at 50% 35%, #12244a 0%, #000 70%)}
+  .slate .brand{color:var(--amber);letter-spacing:5px;font-size:13px;font-weight:700}
+  .slate h1{margin:0;font-size:44px}
+  .slate .meta{color:var(--muted);font-size:15px}
+  .slate .note{color:var(--muted);font-size:13px;max-width:560px;line-height:1.5}
+  .banner{display:flex;align-items:center;gap:12px;background:rgba(0,0,0,.85);padding:10px 16px}
+  .banner .num{font-size:22px;font-weight:800;color:var(--amber)}
+  .banner .nm{font-size:19px;font-weight:700}
+  .banner .epg{color:var(--muted);font-size:13px}
+  .panel{background:var(--surface);border-left:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:10px}
+  .rowbtns{display:flex;gap:8px}
+  button{background:var(--surface2);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px;cursor:pointer}
+  button:hover{border-color:var(--primary)}
+  button.primary{background:var(--primary);color:#06222E;border-color:transparent;font-weight:700}
+  .pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .pad button{height:48px;font-size:19px;font-weight:800}
+  .typed{color:var(--amber);font-weight:700;min-height:18px;font-size:14px}
+  .clist{overflow:auto;flex:1;min-height:140px}
+  .citem{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:8px;cursor:pointer}
+  .citem:hover{background:var(--surface2)}
+  .citem.sel{background:rgba(79,195,247,.18)}
+  .citem .n{color:var(--amber);font-weight:800;width:42px}
+  .citem .t{flex:1}.citem .t small{display:block;color:var(--muted);font-size:11px}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;margin:14px}
+  .card h2{margin:0 0 8px;font-size:16px;color:var(--primary)}
+  input,select{background:#0B1424;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font-size:14px}
+  .grid{display:grid;grid-template-columns:120px 120px 140px 160px auto;gap:8px;align-items:end}
+  @media (max-width:700px){.grid{grid-template-columns:1fr 1fr}}
+  .tp{display:flex;gap:8px;align-items:center;padding:6px 0;font-size:14px}
+  .muted{color:var(--muted);font-size:12px;line-height:1.5}
+  .bar{height:8px;background:var(--surface2);border-radius:99px;overflow:hidden}
+  .bar>i{display:block;height:100%;width:0;background:var(--primary);transition:width .3s}
+  .preview-note{background:#0B1424;border-top:1px solid var(--line);padding:8px 14px;font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">GEN UYDU</div>
+  <div class="who"><b id="hdrChan">Kanal seçilmedi</b><small id="hdrClock"></small></div>
+  <span class="badge">SANAL ÖNİZLEME</span>
+</header>
+
+<main>
+  <div>
+    <div class="stage">
+      <div class="slate">
+        <div class="brand">GEN UYDU</div>
+        <h1 id="slateName">Kanal seçilmedi</h1>
+        <div class="meta" id="slateMeta"></div>
+        <div id="slateEpg"></div>
+        <div class="note">Tarayıcı önizlemesi — asıl uygulama Android'dir (bu repodaki <b>android/</b> klasörü).
+          Burada sanal mod ile tüm ekranlar çalışır; gerçek yayın SAT&gt;IP/USB tuner ile Android uygulamasında alınır.</div>
+      </div>
+      <div class="banner">
+        <span class="num" id="bnNum">—</span>
+        <div><div class="nm" id="bnName">—</div><div class="epg" id="bnEpg"></div></div>
+        <span class="badge" id="bnBadge">SANAL</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Frekans Ekle (Transponder)</h2>
+      <div class="grid">
+        <label>Frekans MHz<br><input id="fFreq" type="number" value="11794" style="width:120px"></label>
+        <label>Polarizasyon<br><select id="fPol"><option value="V">Dikey (V)</option><option value="H">Yatay (H)</option></select></label>
+        <label>Sembol Oranı<br><input id="fSr" type="number" value="30000" style="width:140px"></label>
+        <label>İsim<br><input id="fName" type="text" placeholder="TRT Paketi" style="width:160px"></label>
+        <button class="primary" id="btnTpAdd">Ekle</button>
+      </div>
+      <div id="tpList"></div>
+      <p class="muted">Eklenen frekanslar bu cihazın deposunda (localStorage) kalır — internetsiz çalışır.
+      Android'de bu, SQLite veritabanında saklanır.</p>
+    </div>
+
+    <div class="card">
+      <h2>Tarama (Sanal)</h2>
+      <p class="muted">Seçili frekansları tarar; hazır listedeki kanalları üretir. İş ilerlemesi aşağıda görünür.</p>
+      <button class="primary" id="btnScan">Taramayı Başlat</button>
+      <button id="btnScanCancel" disabled>İptal Et</button>
+      <div class="bar" style="margin-top:10px"><i id="scanBar"></i></div>
+      <p class="muted" id="scanMsg">Hazır.</p>
+    </div>
+  </div>
+
+  <aside class="panel">
+    <div class="rowbtns">
+      <button id="btnPrev" style="flex:1">▲ Kanal −</button>
+      <button id="btnNext" style="flex:1">▼ Kanal +</button>
+      <button id="btnFav" title="Favori">★</button>
+    </div>
+    <div class="muted">Kumanda ile kanal numarası:</div>
+    <div class="pad" id="pad"></div>
+    <div class="typed" id="typed"></div>
+    <div class="muted" id="chCount"></div>
+    <div class="clist" id="clist"></div>
+  </aside>
+</main>
+<div class="preview-note">Bu sayfa yalnızca arayüz önizlemesidir. Gerçek Android uygulaması için repodaki <b>android/</b> klasörünü Android Studio ile derleyin (bkz. README).</div>
+
+<script>
+const PRESET_TPS = [
+  {freq:11794, pol:'V', sr:30000, fec:'3/4', name:'TRT HD Paketi', chans:['TRT 1 HD','TRT Spor HD','TRT Belgesel HD','TRT Çocuk','TRT Haber HD']},
+  {freq:11767, pol:'V', sr:15000, fec:'3/4', name:'TRT 4K', chans:['TRT 4K']},
+  {freq:11958, pol:'V', sr:27500, fec:'5/6', name:'TRT SD (yedek)', chans:['TRT 1','TRT Türk','TRT Müzik','TRT 2']},
+  {freq:12207, pol:'H', sr:27500, fec:'3/4', name:'ATV', chans:['ATV HD']},
+  {freq:12015, pol:'H', sr:27500, fec:'3/4', name:'Star TV', chans:['Star TV HD']},
+  {freq:12245, pol:'H', sr:27500, fec:'5/6', name:'Kanal D', chans:['Kanal D HD']},
+  {freq:12303, pol:'V', sr:27500, fec:'3/4', name:'Show TV', chans:['Show TV HD','Habertürk HD']},
+  {freq:12380, pol:'V', sr:27500, fec:'3/4', name:'Otomatik Arama', chans:[]},
+];
+const EPG = {'TRT 1 HD':'Milli Maç Özel','TRT Haber HD':'Ana Haber','ATV HD':'Ana Haber','Kanal D HD':'Akşam Dizisi'};
+
+let tps = JSON.parse(localStorage.getItem('gu_tps') || 'null') || structuredClone(PRESET_TPS);
+let chans = JSON.parse(localStorage.getItem('gu_chans') || 'null') || [];
+let curId = null, typed = '', scanning = false, cancelScan = false;
+const $ = id => document.getElementById(id);
+const save = () => { localStorage.setItem('gu_tps', JSON.stringify(tps)); localStorage.setItem('gu_chans', JSON.stringify(chans)); };
+
+function renderTps(){
+  $('tpList').innerHTML = tps.map((t,i)=>
+    `<div class="tp"><b>${t.freq} ${t.pol} ${t.sr}</b><span class="muted">FEC ${t.fec} · ${t.name||''}</span>
+     <button data-del="${i}" style="margin-left:auto">Sil</button></div>`).join('') ||
+    '<p class="muted">Frekans yok.</p>';
+  document.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{ tps.splice(+b.dataset.del,1); save(); renderTps(); });
+}
+function cur(){ return chans.find(c=>c.id===curId) || chans[0] || null; }
+function renderChans(){
+  $('chCount').textContent = `Kanallar (${chans.length}) — dokun ile izle`;
+  const c = cur();
+  $('clist').innerHTML = chans.map(ch=>
+    `<div class="citem ${c&&ch.id===c.id?'sel':''}" data-id="${ch.id}">
+       <span class="n">${ch.num}</span>
+       <span class="t">${ch.name}${ch.fav?' ★':''}<small>${EPG[ch.name]||''}</small></span>
+       <span class="badge">SANAL</span></div>`).join('') ||
+    '<p class="muted">Henüz kanal yok. Aşağıdaki "Tarama (Sanal)" ile üretin.</p>';
+  document.querySelectorAll('.citem').forEach(el=>el.onclick=()=>zap(+el.dataset.id));
+  if(c){
+    $('slateName').textContent = c.name;
+    $('slateMeta').textContent = `Türksat 4A/5B/6A 42E · ${c.freq} MHz ${c.pol} ${c.sr}`;
+    $('slateEpg').textContent = EPG[c.name] ? 'Şu an: ' + EPG[c.name] : '';
+    $('bnNum').textContent = c.num; $('bnName').textContent = c.name;
+    $('bnEpg').textContent = EPG[c.name] || '';
+    $('hdrChan').textContent = `${c.num} · ${c.name}`;
+  }
+}
+function zap(id){ curId = id; renderChans(); }
+function step(d){ if(!chans.length) return; const c=cur(); let i=chans.findIndex(x=>x.id===c.id); i=(i+d+chans.length)%chans.length; zap(chans[i].id); }
+
+$('btnTpAdd').onclick = ()=>{
+  const freq=+$('fFreq').value, sr=+$('fSr').value;
+  if(!(freq>=950 && freq<=14000) || !(sr>=1000 && sr<=60000)){ alert('Değerleri kontrol edin (MHz 950-14000, SR 1000-60000).'); return; }
+  tps.push({freq, pol:$('fPol').value, sr, fec:'Otomatik', name:$('fName').value||'Özel', chans:[]});
+  save(); renderTps();
+};
+$('btnPrev').onclick = ()=>step(-1);
+$('btnNext').onclick = ()=>step(1);
+$('btnFav').onclick = ()=>{ const c=cur(); if(c){ c.fav=!c.fav; save(); renderChans(); } };
+
+const pad = $('pad');
+['1','2','3','4','5','6','7','8','9','C','0','OK'].forEach(k=>{
+  const b=document.createElement('button'); b.textContent=k;
+  b.onclick=()=>{
+    if(k==='C') typed='';
+    else if(k==='OK'){ const t=chans.find(c=>c.num===+typed); if(t) zap(t.id); typed=''; }
+    else typed=(typed+k).slice(0,3);
+    $('typed').textContent = typed ? `Kanal: ${typed} (OK ile git)` : '';
+  };
+  pad.appendChild(b);
+});
+
+$('btnScan').onclick = async ()=>{
+  if(scanning) return;
+  scanning=true; cancelScan=false;
+  $('btnScan').disabled=true; $('btnScanCancel').disabled=false;
+  let found=0;
+  for(let i=0;i<tps.length;i++){
+    if(cancelScan) break;
+    const t=tps[i];
+    $('scanMsg').textContent = `Taranıyor: ${t.freq} ${t.pol} ${t.sr} …`;
+    $('scanBar').style.width = `${(i/tps.length)*100}%`;
+    await new Promise(r=>setTimeout(r,550));
+    for(const name of (t.chans||[])){
+      if(chans.some(c=>c.name===name && c.freq===t.freq)) continue;
+      chans.push({id:Date.now()+Math.random(), num:chans.length?Math.max(...chans.map(c=>c.num))+1:1, name, freq:t.freq, pol:t.pol, sr:t.sr, fav:false});
+      found++;
+    }
+    save(); renderChans();
+  }
+  $('scanBar').style.width='100%';
+  $('scanMsg').textContent = cancelScan ? `Tarama iptal edildi. Bulunan: ${found}` : `Tarama bitti: ${found} yeni kanal (toplam ${chans.length}).`;
+  scanning=false; $('btnScan').disabled=false; $('btnScanCancel').disabled=true;
+  if(chans.length && !cur()) zap(chans[0].id);
+};
+$('btnScanCancel').onclick = ()=>{ cancelScan=true; };
+
+function tick(){ $('hdrClock').textContent = new Date().toLocaleString('tr-TR',{day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
+tick(); setInterval(tick, 30000);
+renderTps(); renderChans();
+if(chans.length) zap(chans[0].id);
+</script>
+</body>
+</html>

@@ -1,0 +1,214 @@
+package com.genuydu.receiver.ui
+
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.genuydu.receiver.data.SettingsKeys
+import com.genuydu.receiver.usb.UsbTunerManager
+
+@Composable
+fun SettingsScreen(state: ReceiverState) {
+    val context = LocalContext.current
+
+    var pin by remember { mutableStateOf("") }
+    var pinMessage by remember { mutableStateOf("") }
+    var satipHost by remember { mutableStateOf(state.db.getSetting(SettingsKeys.SATIP_HOST, "192.168.1.50")) }
+    var satipPort by remember { mutableStateOf(state.db.getSetting(SettingsKeys.SATIP_PORT, "554")) }
+    var backupMessage by remember { mutableStateOf("") }
+    var usbInfo by remember { mutableStateOf("") }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(state.db.exportJson().toByteArray(Charsets.UTF_8))
+                }
+                backupMessage = "Yedek kaydedildi: uydular, frekanslar ve kanallar."
+            }.onFailure {
+                backupMessage = "Yedek kaydedilemedi: ${it.message}"
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()
+                    ?.use { it.readText() } ?: error("Dosya okunamadı")
+                val count = state.db.importJson(text)
+                state.refresh()
+                backupMessage = "Geri yüklendi: $count kanal eklendi."
+            }.onFailure {
+                backupMessage = "Geri yükleme başarısız: ${it.message}"
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Text("Ayarlar", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "Kanal Kilidi (PIN)") {
+            if (state.hasPin()) {
+                Text("PIN aktif. Kilitli kanallar PIN ile açılır.", fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = {
+                    state.db.setSetting(SettingsKeys.PIN, "")
+                    pinMessage = "PIN kaldırıldı."
+                }) { Text("PIN'i Kaldır") }
+            } else {
+                Text(
+                    "Kanallar ekranından kanala kilit koyun; açılışta bu PIN sorulur.",
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                Row {
+                    OutlinedTextField(
+                        value = pin,
+                        onValueChange = { pin = it.filter { c -> c.isDigit() }.take(8) },
+                        label = { Text("4 haneli PIN") }, singleLine = true,
+                        modifier = Modifier.width(180.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Button(onClick = {
+                        if (pin.length >= 4) {
+                            state.db.setSetting(SettingsKeys.PIN, pin)
+                            pinMessage = "PIN kaydedildi."
+                            pin = ""
+                        } else {
+                            pinMessage = "En az 4 haneli PIN girin."
+                        }
+                    }) { Text("Kaydet") }
+                }
+            }
+            if (pinMessage.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(pinMessage, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "SAT>IP Sunucusu (LAN)") {
+            Text(
+                "Evdeki SAT>IP sunucusunun adresi. Tarama ve oynatma bu adresi kullanır. " +
+                    "İnternet gerekmez; cihazlar aynı ev ağında olmalıdır.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row {
+                OutlinedTextField(
+                    value = satipHost, onValueChange = { satipHost = it },
+                    label = { Text("Sunucu IP (ör. 192.168.1.50)") }, singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                OutlinedTextField(
+                    value = satipPort, onValueChange = { satipPort = it.filter { c -> c.isDigit() } },
+                    label = { Text("Port") }, singleLine = true, modifier = Modifier.width(100.dp)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                state.db.setSetting(SettingsKeys.SATIP_HOST, satipHost.trim())
+                state.db.setSetting(SettingsKeys.SATIP_PORT, satipPort)
+                Toast.makeText(context, "SAT>IP ayarı kaydedildi", Toast.LENGTH_SHORT).show()
+            }) { Text("Kaydet") }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "USB Tuner Durumu") {
+            Text(
+                "Tablete takılı aday USB tuner cihazları listeler. Destek için cihazın " +
+                    "TS akışını USB üzerinden vermesi (stream modu) gerekir.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                val devices = UsbTunerManager.listCandidateDevices(context)
+                usbInfo = if (devices.isEmpty())
+                    "Aday cihaz bulunamadı. OTG adaptörü ve desteklenen tuneri kontrol edin."
+                else devices.joinToString("\n") { "· ${UsbTunerManager.describe(it)}" }
+            }) { Text("Cihazları Denetle") }
+            if (usbInfo.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(usbInfo, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "Yedekleme") {
+            Text(
+                "Uydu, frekans ve kanal listenizi JSON dosyası olarak saklayın; " +
+                    "başka tablete/TV kutusuna taşıyın.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row {
+                Button(onClick = { exportLauncher.launch("gen-uydu-yedek.json") }) {
+                    Text("Dışa Aktar")
+                }
+                Spacer(Modifier.width(10.dp))
+                Button(onClick = {
+                    importLauncher.launch(arrayOf("application/json", "*/*"))
+                }) { Text("İçe Aktar") }
+            }
+            if (backupMessage.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(backupMessage, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "Hakkında ve Önemli Bilgi") {
+            Text(
+                "Gen Uydu v1.0 — internetsiz çalışan Android uydu alıcı yazılımı.\n\n" +
+                    "Donanım gerçeği: Tablet tek başına uydu sinyali (Ku bandı) alamaz; " +
+                    "bunun için çanak anten + LNB + DVB-S2 tuner gerekir. Bu uygulama üç yolla çalışır:\n" +
+                    "1) Sanal tarama: hazır frekanslar ve liste yönetimi (tünersiz deneme).\n" +
+                    "2) SAT>IP: evdeki tuner sunucusundan LAN üzerinden gerçek yayın.\n" +
+                    "3) USB tuner: desteklenen USB DVB-S2 cihazdan doğrudan TS akışı.\n" +
+                    "Ayrıca .ts dosyalarını çözümleyerek kanal listesi çıkarabilir.\n\n" +
+                    "TV bağlantısı: Uygulamayı Android TV kutusunda/tablette çalıştırıp " +
+                    "HDMI/Chromecast ile televizyona aktarabilirsiniz. Frekanslar zamanla " +
+                    "değişebilir; güncel listeler için yayıncıların duyurularına bakın.",
+                fontSize = 13.sp, lineHeight = 19.sp
+            )
+        }
+    }
+}
