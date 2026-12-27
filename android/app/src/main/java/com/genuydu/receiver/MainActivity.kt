@@ -53,6 +53,8 @@ import com.genuydu.receiver.data.SourceType
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.content.Intent
+import android.net.Uri
 
 private enum class Tab(val label: String) {
     LIVE("Canlı TV"),
@@ -63,14 +65,47 @@ private enum class Tab(val label: String) {
 }
 
 class MainActivity : ComponentActivity() {
+
+    /** TV ana ekran kartindan gelen derin baglanti (genuydu://kanal/N veya canli). */
+    private val deepLinkUri = mutableStateOf<Uri?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        deepLinkUri.value = intent.data
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        deepLinkUri.value = intent.data
         setContent {
             GenUyduTheme {
                 val context = LocalContext.current
                 val db = remember { UyduDb(context) }
                 val state = remember { ReceiverState(context, db) }
                 var tab by rememberSaveable { mutableStateOf(Tab.LIVE) }
+
+                // TV ana ekran kartından gelindiyse ilgili kanalı aç.
+                val linkUri = deepLinkUri.value
+                LaunchedEffect(linkUri, state.channels.size) {
+                    val uri = deepLinkUri.value
+                    if (uri != null) {
+                        when (uri.host) {
+                            "canli" -> {
+                                tab = Tab.LIVE
+                                deepLinkUri.value = null
+                            }
+                            "kanal" -> {
+                                val no = uri.pathSegments.firstOrNull()?.toIntOrNull()
+                                if (no != null && state.channels.isNotEmpty()) {
+                                    state.selectByNumber(no)
+                                    tab = Tab.LIVE
+                                    deepLinkUri.value = null
+                                }
+                            }
+                            else -> deepLinkUri.value = null
+                        }
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     // İlk açılışta hazır uydu/frekans/kanal listesini yükle (internetsiz).

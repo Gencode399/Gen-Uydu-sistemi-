@@ -17,16 +17,19 @@ import java.util.concurrent.atomic.AtomicBoolean
  * söyleriz, sunucu RTP/UDP ile MPEG-TS gönderir. İnternet gerekmez; aynı
  * ev ağı yeterlidir.
  *
- * Örnek adres: rtsp://192.168.1.50/?src=1&freq=11794000&pol=v&sr=30000&fec=34
- *  - freq: kHz, sr: S/s (sembol oranı), pol: v/h, fec: 12/23/34/56/78/auto
+ * Örnek adres: rtsp://192.168.1.50/?src=1&freq=11794&pol=v&ro=0.35&msys=dvbs2&sr=30000&fec=34
+ *  - freq: MHz, sr: tam kSym/s, pol: v/h, fec: 12/23/34/56/78/auto (EN 50585)
  */
 object SatIpUrl {
 
     fun build(host: String, port: Int, tp: Transponder, pids: List<Int>? = null): String {
+        // EN 50585: freq MHz, sr tam kSym/s olarak gonderilir (eski kHz/S carpani
+        // minisatip gibi sunucularda yanlis frekansa kilitlenmeye yol aciyordu).
         val sb = StringBuilder("rtsp://$host:$port/?src=1")
-        sb.append("&freq=").append(tp.freqMhz * 1000)
+        sb.append("&freq=").append(tp.freqMhz)
         sb.append("&pol=").append(tp.polarization.code)
-        sb.append("&sr=").append(tp.symbolRate * 1000)
+        sb.append("&ro=0.35&msys=dvbs2")
+        sb.append("&sr=").append(tp.symbolRate)
         sb.append("&fec=").append(tp.fec.satIpCode)
         if (!pids.isNullOrEmpty()) {
             sb.append("&pids=").append(pids.joinToString(","))

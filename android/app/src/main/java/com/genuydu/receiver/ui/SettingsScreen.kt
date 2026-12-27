@@ -34,6 +34,11 @@ import com.genuydu.receiver.domain.GenDlParser
 import com.genuydu.receiver.domain.LanDiscovery
 import com.genuydu.receiver.fm.FmRadioHelper
 import com.genuydu.receiver.usb.UsbTunerManager
+import android.hardware.usb.UsbDevice
+import com.genuydu.receiver.domain.testRtlSdrDevice
+import com.genuydu.receiver.tv.TvHomePublisher
+import com.genuydu.receiver.usb.RtlSdrDriver
+import androidx.compose.material3.RadioButton
 
 @Composable
 fun SettingsScreen(state: ReceiverState) {
@@ -53,6 +58,10 @@ fun SettingsScreen(state: ReceiverState) {
     var genLpRunning by remember { mutableStateOf(state.genLpServer.running) }
     var genInfo by remember { mutableStateOf("") }
     var fmInfo by remember { mutableStateOf("") }
+    var tvHomeInfo by remember { mutableStateOf("") }
+    var sdrInfo by remember { mutableStateOf("") }
+    var sdrDevices by remember { mutableStateOf<List<UsbDevice>>(emptyList()) }
+    var sdrSelected by remember { mutableStateOf<UsbDevice?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -375,6 +384,71 @@ fun SettingsScreen(state: ReceiverState) {
         }
 
         Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "Android TV Ana Ekranı") {
+            Text(
+                "Kanal listenizi Android TV / Google TV ana ekranında \"Gen Uydu\" kanalı olarak kartlar halinde gösterir. " +
+                    "Karta dokununca uygulama açılır ve o kanal oynar. İnternet gerekmez; yayınlar yerel ağdan gelir.",
+                fontSize = 13.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                Thread {
+                    val result = TvHomePublisher.publish(context, state.channels)
+                    mainHandler.post { tvHomeInfo = result.message }
+                }.apply { isDaemon = true; name = "tv-publish" }.start()
+            }) { Text("Ana Ekrana Yayınla") }
+            if (tvHomeInfo.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(tvHomeInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        SectionCard(title = "RTL-SDR USB Alıcısı (Canlı Spektrum)") {
+            Text(
+                "USB RTL2832U çubuğu + LNB akışıyla uydu IF bandının (950–2150 MHz) canlı spektrumunu tarar ve " +
+                    "sinyal taşıyan frekansları bulur. Kanal çözümlemesi SAT>IP/USB tuner yoluyla yapılır.",
+                fontSize = 13.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                sdrDevices = UsbTunerManager.listCandidateDevices(context)
+                sdrInfo = if (sdrDevices.isEmpty()) "USB cihaz bulunamadı. OTG adaptörü takın."
+                else "${sdrDevices.size} USB cihaz listelendi; birini seçin."
+            }) { Text("RTL-SDR Cihazlarını Listele") }
+            for (dev in sdrDevices) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = sdrSelected == dev, onClick = { sdrSelected = dev })
+                    Text(
+                        UsbTunerManager.describe(dev) + if (RtlSdrDriver.isRtlSdr(dev)) " · RTL2832U" else "",
+                        fontSize = 13.sp
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Button(onClick = {
+                val dev = sdrSelected
+                if (dev == null) {
+                    sdrInfo = "Önce cihaz seçin."
+                } else {
+                    UsbTunerManager.requestPermission(context, dev) { granted ->
+                        if (!granted) {
+                            mainHandler.post { sdrInfo = "USB izni verilmedi." }
+                        } else {
+                            mainHandler.post { sdrInfo = "Bağlanılıyor ve test ediliyor..." }
+                            Thread {
+                                val msg = testRtlSdrDevice(context, dev)
+                                mainHandler.post { sdrInfo = msg }
+                            }.apply { isDaemon = true; name = "sdr-test" }.start()
+                        }
+                    }
+                }
+            }) { Text("Bağlan ve Test Et") }
+            if (sdrInfo.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(sdrInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
 
         SectionCard(title = "Hakkında ve Önemli Bilgi") {
             Text(

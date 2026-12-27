@@ -42,6 +42,7 @@ import com.genuydu.receiver.domain.ScanProgress
 import com.genuydu.receiver.domain.ScanProvider
 import com.genuydu.receiver.usb.UsbTsStream
 import com.genuydu.receiver.usb.UsbTunerManager
+import com.genuydu.receiver.domain.SdrLiveScanner
 
 @Composable
 fun ScanScreen(state: ReceiverState) {
@@ -126,6 +127,20 @@ fun ScanScreen(state: ReceiverState) {
     }
 
     val selectedTps = state.transponders.filter { it.id in checkedTpIds }
+
+    fun startLiveSdr(dev: UsbDevice) {
+        if (running) return
+        running = true
+        progressText = "Canlı SDR taraması başlıyor..."
+        progressFound = 0
+        progressCurrent = ""
+        val scanner = SdrLiveScanner(state.db)
+        scanner.scanBand(
+            context, dev, satelliteId,
+            externalCancelled = engine.cancelled,
+            onProgress = { p -> onEngineProgress(p) }
+        )
+    }
 
     fun startScan() {
         if (running) return
@@ -325,6 +340,27 @@ fun ScanScreen(state: ReceiverState) {
                 if (usbStatus.isNotBlank()) {
                     Text(usbStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = {
+                    val dev = usbSelected
+                    if (dev == null) {
+                        Toast.makeText(context, "Önce RTL-SDR cihazı seçin", Toast.LENGTH_SHORT).show()
+                    } else if (running) {
+                        Toast.makeText(context, "Tarama sürüyor", Toast.LENGTH_SHORT).show()
+                    } else if (!UsbTunerManager.hasPermission(context, dev)) {
+                        UsbTunerManager.requestPermission(context, dev) { granted ->
+                            if (granted) startLiveSdr(dev)
+                            else Toast.makeText(context, "USB izni verilmedi", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        startLiveSdr(dev)
+                    }
+                }) { Text("Canlı SDR Spektrum Tara (LNB IF)") }
+                Text(
+                    "RTL-SDR + LNB akışı gerekir. Bulunan taşıyıcılar frekans listesine eklenir (LO=10.6 GHz varsayımı). " +
+                        "Bu yol sinyali bulur; kanalları SAT>IP/USB taramasıyla çözün.",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

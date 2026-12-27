@@ -136,6 +136,28 @@ docs/DONANIM-REHBERI.md       Çanak/LNB/tuner/SAT>IP/TV bağlantı rehberi
   internetsiz radyo (Ayarlar → FM Radyo).
 - Betim: [docs/GENUZ-ALTYAPI.md](docs/GENUZ-ALTYAPI.md)
 
+## v4 — Baştan sona çalışan altyapı (2026-12-27)
+
+İnternetteki kanıtlanmış teknolojiler toplanıp Android'e taşındı
+(ayrıntı: `docs/ANDROID-ALTYAPI.md`):
+
+- **RTL2832U sürücüsü (librtlsdr taşıması):** `usb/RtlSdrDriver.kt` —
+  kontrol transferi biçimi, R820T tuner register dizisi, PLL/kazanc hesapları
+  ve tablolar kaynak koddakiyle birebir; Python aynası `tools/rtl2832u.py`
+  (30/30 test). Ayarlar'da "Bağlan ve Test Et", Taramada "Canlı SDR Spektrum
+  Tara (LNB IF)" butonları: çubuk LNB IF bandını (950–2150 MHz) tarar,
+  sinyal bulunan frekanslar listeye eklenir.
+- **SAT>IP URL düzeltmesi (EN 50585):** `freq` artık MHz, `sr` tam kSym/s,
+  `ro=0.35&msys=dvbs2` ekli — minisatip gibi gerçek sunucularda doğru kilitlenme.
+  minisatip kurulumu (systemd/Docker, portlar 554/8875/1900) belgede.
+- **Android TV ana ekranı:** `tv/TvHomePublisher.kt` — TvProvider ile
+  "Gen Uydu" preview kanalı + kanal kartları; karta dokununca uygulama
+  ilgili kanalı açar (`genuydu://kanal/N`). Kurulumda otomatik yayın
+  alıcısı dahil. Eski TvInputService yolu (yalnızca OEM/API 21–25) kullanılmaz.
+
+Fizik sınırı aynı: spektrum taraması sinyali **bulur**, kanal çözümü
+SAT>IP/USB tuner yoluyladır; LNB beslemesi (bias-tee/enjektör) gerekir.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)
