@@ -26,7 +26,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.os.Handler
+import android.os.Looper
 import com.genuydu.receiver.data.SettingsKeys
+import com.genuydu.receiver.domain.LanDiscovery
 import com.genuydu.receiver.usb.UsbTunerManager
 
 @Composable
@@ -39,6 +42,11 @@ fun SettingsScreen(state: ReceiverState) {
     var satipPort by remember { mutableStateOf(state.db.getSetting(SettingsKeys.SATIP_PORT, "554")) }
     var backupMessage by remember { mutableStateOf("") }
     var usbInfo by remember { mutableStateOf("") }
+    var tvRunning by remember { mutableStateOf(state.tvServer.running) }
+    var tvInfo by remember { mutableStateOf("") }
+    var discoveredText by remember { mutableStateOf("") }
+    var discoveredServers by remember { mutableStateOf<List<LanDiscovery.DiscoveredServer>>(emptyList()) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -190,6 +198,82 @@ fun SettingsScreen(state: ReceiverState) {
             if (backupMessage.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(backupMessage, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "Tek Kablo TV Sunucusu") {
+            Text(
+                "Tableti bir Ethernet kablosuyla ağa/TV'ye bağlayın (veya aynı Wi-Fi'da olun). " +
+                    "Sunucu açılınca TV tarayıcısından ya da VLC/Kodi'den kanal listesine ve yayınlara erişilir. İnternet gerekmez.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row {
+                Button(onClick = {
+                    val ok = state.tvServer.start()
+                    tvRunning = state.tvServer.running
+                    tvInfo = if (ok)
+                        "Çalışıyor: ${state.tvServer.baseUrl()} adresini TV tarayıcısında açın."
+                    else "Sunucu açılamadı (port meşgul olabilir)."
+                }) { Text("Sunucuyu Başlat") }
+                Spacer(Modifier.width(10.dp))
+                Button(onClick = {
+                    state.tvServer.stop()
+                    tvRunning = false
+                    tvInfo = "Sunucu durduruldu."
+                }) { Text("Durdur") }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (tvRunning) "Durum: Çalışıyor · ${state.tvServer.baseUrl()}" else "Durum: Kapalı",
+                fontSize = 13.sp, fontWeight = FontWeight.Bold
+            )
+            if (tvInfo.isNotBlank()) {
+                Text(tvInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                "Uçlar: /channels.json · /channels.m3u · /stream/{numara}",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard(title = "Ağda SAT>IP Sunucusu Bul") {
+            Text(
+                "Yerel ağda SSDP ile SAT>IP sunucuları aranır. Bulunursa dokunarak adresi kaydedin; " +
+                    "yoksa yukarıdaki SAT>IP kartından IP'yi elle girin.",
+                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                discoveredText = "Aranıyor... (birkaç saniye)"
+                Thread {
+                    val found = LanDiscovery.discoverSatIpServers()
+                    mainHandler.post {
+                        discoveredServers = found
+                        discoveredText = if (found.isEmpty())
+                            "Sunucu bulunamadı. Ağda SAT>IP servisinin çalıştığını kontrol edin " +
+                                "(minisatip/Enigma2 SAT>IP eklentisi gibi)."
+                        else "${found.size} sunucu bulundu:"
+                    }
+                }.apply { isDaemon = true }.start()
+            }) { Text("Ağda Ara") }
+            if (discoveredText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(discoveredText, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            for (srv in discoveredServers) {
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = {
+                    state.db.setSetting(SettingsKeys.SATIP_HOST, srv.host)
+                    state.db.setSetting(SettingsKeys.SATIP_PORT, srv.port.toString())
+                    satipHost = srv.host
+                    satipPort = srv.port.toString()
+                    Toast.makeText(context, "Kaydedildi: ${srv.host}", Toast.LENGTH_SHORT).show()
+                }) { Text("Kullan: ${srv.host}") }
             }
         }
 

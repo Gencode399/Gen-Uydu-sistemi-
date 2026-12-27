@@ -101,6 +101,26 @@
       <div class="bar" style="margin-top:10px"><i id="scanBar"></i></div>
       <p class="muted" id="scanMsg">Hazır.</p>
     </div>
+
+    <div class="card">
+      <h2>SDR Sinyal Bulma (Demo)</h2>
+      <p class="muted">Gerçek akış: Çanak + LNB → IF kablosu → SDR → bu spektrum taraması → frekanslar otomatik
+      transponder olarak eklenir. Aşağıdaki demo, <b>samples/ornek-iq.raw</b> ile Android'de doğrulanan motorun
+      canlandırmasıdır.</p>
+      <canvas id="sdrCanvas" width="640" height="130" style="width:100%;background:#0B1424;border-radius:8px"></canvas>
+      <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+        <button class="primary" id="btnSdr">IQ Taraması Yap (demo)</button>
+        <span class="muted" id="sdrMsg">Hazır.</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Tek Kablo Modu (Android)</h2>
+      <p class="muted">Android uygulamasında <b>Ayarlar → Tek Kablo TV Sunucusu</b>'nu açın. Tablete bir Ethernet
+      kablosu (ya da aynı Wi-Fi) yeterlidir; TV tarayıcısından <b>http://tablet-ip:8080</b> adresinde kanal listesi
+      açılır, VLC/Kodi ile <b>/channels.m3u</b> oynatılır. Kulaklık jakı uydu sinyali için kullanılamaz
+      (ses çıkışıdır); sinyal çanak+LNB yoluyla gelir.</p>
+    </div>
   </div>
 
   <aside class="panel">
@@ -213,6 +233,39 @@ $('btnScan').onclick = async ()=>{
   if(chans.length && !cur()) zap(chans[0].id);
 };
 $('btnScanCancel').onclick = ()=>{ cancelScan=true; };
+
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+function drawSpectrum(peaks){
+  const cv = $('sdrCanvas'); if(!cv) return;
+  const g = cv.getContext('2d'); const W = cv.width, H = cv.height;
+  g.fillStyle = '#0B1424'; g.fillRect(0,0,W,H);
+  const n = 72;
+  for(let i=0;i<n;i++){
+    const x = i/n*W; let h = 8 + Math.random()*16;
+    for(const p of peaks){ const d = Math.abs(i/n - p.x); h += p.h * Math.exp(-(d*d)/(2*p.w*p.w)); }
+    g.fillStyle = h > 46 ? '#FFB300' : '#4FC3F7';
+    g.fillRect(x, H-h, Math.max(2, W/n-2), h);
+  }
+  g.fillStyle = '#A9BCD6'; g.font = '12px sans-serif';
+  g.fillText('IF spektrumu (demo) \u2014 tepe = bulunan transponder', 10, 16);
+}
+drawSpectrum([]);
+$('btnSdr').onclick = async ()=>{
+  $('sdrMsg').textContent = 'Taranıyor\u2026';
+  drawSpectrum([]);
+  await sleep(600);
+  drawSpectrum([{x:.22,h:74,w:.045},{x:.58,h:58,w:.035},{x:.86,h:84,w:.065}]);
+  const candidates = [
+    {freq:11794, pol:'V', sr:30000, fec:'3/4', name:'SDR bulumu', chans:[]},
+    {freq:12207, pol:'H', sr:27500, fec:'3/4', name:'SDR bulumu', chans:[]},
+  ];
+  let added = 0;
+  for(const c of candidates){
+    if(!tps.some(t=>Math.abs(t.freq-c.freq)<=1)){ tps.push(c); added++; }
+  }
+  save(); renderTps();
+  $('sdrMsg').textContent = `Bulundu: ${added} yeni transponder (11794 V, 12207 H) \u2014 Frekanslar listesine eklendi.`;
+};
 
 function tick(){ $('hdrClock').textContent = new Date().toLocaleString('tr-TR',{day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
 tick(); setInterval(tick, 30000);

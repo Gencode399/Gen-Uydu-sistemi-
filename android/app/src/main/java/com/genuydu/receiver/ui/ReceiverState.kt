@@ -10,6 +10,7 @@ import com.genuydu.receiver.data.SettingsKeys
 import com.genuydu.receiver.data.Transponder
 import com.genuydu.receiver.data.UyduDb
 import com.genuydu.receiver.player.PlayerController
+import com.genuydu.receiver.server.LocalTvServer
 import com.genuydu.receiver.usb.UsbTsStream
 
 /**
@@ -22,6 +23,9 @@ class ReceiverState(
     val db: UyduDb
 ) {
     val player = PlayerController(context)
+
+    /** Tek kablo TV sunucusu (LAN uzerinden TV'ye kanal/yayin servisi). */
+    val tvServer = LocalTvServer(context, db)
 
     var satellites by mutableStateOf<List<Satellite>>(emptyList())
     var transponders by mutableStateOf<List<Transponder>>(emptyList())
@@ -142,6 +146,7 @@ class ReceiverState(
     }
 
     fun release() {
+        tvServer.stop()
         player.release()
     }
 }

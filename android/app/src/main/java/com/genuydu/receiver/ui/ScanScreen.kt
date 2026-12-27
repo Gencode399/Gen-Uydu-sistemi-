@@ -72,6 +72,11 @@ fun ScanScreen(state: ReceiverState) {
     var usbSelected by remember { mutableStateOf<UsbDevice?>(null) }
     var usbStatus by remember { mutableStateOf("") }
 
+    var iqUri by remember { mutableStateOf<Uri?>(null) }
+    var iqName by remember { mutableStateOf("") }
+    var iqFs by remember { mutableStateOf("4800000") }
+    var iqLo by remember { mutableStateOf(10600) }
+
     if (!initialized && state.satellites.isNotEmpty()) {
         val turksat = state.satellites.firstOrNull { it.name.contains("Türksat", ignoreCase = true) }
             ?: state.satellites.first()
@@ -108,11 +113,23 @@ fun ScanScreen(state: ReceiverState) {
         }
     }
 
+    val iqPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            iqUri = uri
+            iqName = uri.lastPathSegment ?: "secili.raw"
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
+    }
+
     val selectedTps = state.transponders.filter { it.id in checkedTpIds }
 
     fun startScan() {
         if (running) return
-        if (selectedTps.isEmpty()) {
+        if (selectedTps.isEmpty() && provider != ScanProvider.SDR_IQ) {
             Toast.makeText(context, "Önce en az bir frekans seçin", Toast.LENGTH_SHORT).show()
             return
         }
@@ -164,6 +181,23 @@ fun ScanScreen(state: ReceiverState) {
                 val stream = UsbTsStream(context, dev)
                 state.usbStream = stream
                 engine.scanUsb(selectedTps, stream) { onEngineProgress(it) }
+            }
+            ScanProvider.SDR_IQ -> {
+                val uri = iqUri
+                val satId = satelliteId
+                if (uri == null || satId == null) {
+                    Toast.makeText(context, "Önce IQ dosyası seçin ve 2. adımda uyduyu işaretleyin", Toast.LENGTH_SHORT).show()
+                    running = false
+                    return
+                }
+                val stream = context.contentResolver.openInputStream(uri)
+                if (stream == null) {
+                    Toast.makeText(context, "IQ dosyası açılamadı", Toast.LENGTH_SHORT).show()
+                    running = false
+                    return
+                }
+                val fs = iqFs.toDoubleOrNull() ?: 4_800_000.0
+                engine.scanIqFile(stream, satId, iqLo, fs) { onEngineProgress(it) }
             }
         }
     }
@@ -229,6 +263,42 @@ fun ScanScreen(state: ReceiverState) {
             Spacer(Modifier.height(6.dp))
             ProviderRow("USB Tuner (desteklenen cihazlarda)", provider == ScanProvider.USB) {
                 provider = ScanProvider.USB
+            }
+            Spacer(Modifier.height(6.dp))
+            ProviderRow("SDR / IQ Dosyası (sinyal bulma)", provider == ScanProvider.SDR_IQ) {
+                provider = ScanProvider.SDR_IQ
+            }
+            if (provider == ScanProvider.SDR_IQ) {
+                Text(
+                    "LNB IF spektrumunun IQ kaydı (.raw/.iq): taşıyıcılar bulunur, " +
+                        "frekanslar 2. adımdaki uyduya transponder olarak eklenir.",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = {
+                        iqPicker.launch(arrayOf("*/*"))
+                    }) { Text("IQ Dosyası Seç") }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (iqName.isBlank()) "Dosya seçilmedi." else iqName,
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = iqFs, onValueChange = { iqFs = it.filter { c -> c.isDigit() } },
+                        label = { Text("Örnekleme hızı fs (Hz)") }, singleLine = true,
+                        modifier = Modifier.width(190.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    ChipRowItem("LO 9750", iqLo == 9750) { iqLo = 9750 }
+                    Spacer(Modifier.width(6.dp))
+                    ChipRowItem("LO 10600", iqLo == 10600) { iqLo = 10600 }
+                }
+                Text(
+                    "Örnek: samples/ornek-iq.raw (fs=4800000, LO=10600).",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             if (provider == ScanProvider.USB) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

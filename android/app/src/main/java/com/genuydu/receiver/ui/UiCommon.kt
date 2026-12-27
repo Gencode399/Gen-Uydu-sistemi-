@@ -94,7 +94,7 @@ fun ChipRowItem(label: String, selected: Boolean, onClick: () -> Unit) {
 
 /** PIN giris diyalogu (kilitli kanallar icin). */
 @Composable
-fun PinDialog(channel: Channel, onDismiss: () -> Unit, onUnlock: (String) -> Unit) {
+fun PinDialog(channel: Channel, onDismiss: () -> Unit, onUnlock: (String) -> Boolean) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
     AlertDialog(

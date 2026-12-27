@@ -113,6 +113,18 @@ web-demo/                     Tarayıcı önizlemesi (arayüz demosu, localStora
 docs/DONANIM-REHBERI.md       Çanak/LNB/tuner/SAT>IP/TV bağlantı rehberi
 ```
 
+## v2 — Tek Kablo + SDR Sinyal Bulma
+
+- **Tek Kablo TV Sunucusu** (Ayarlar): Tablet, tek Ethernet kablosuyla (ya da aynı
+  Wi-Fi ile) TV'ye kanal listesi ve yayın sunar (`http://<tablet-ip>:8080`,
+  `/channels.json`, `/channels.m3u`, `/stream/{no}`). İnternet gerekmez.
+- **Ağda SAT>IP Bul** (SSDP keşfi): Evdeki SAT>IP sunucusunu otomatik bulur, tek dokunuşla kaydeder.
+- **SDR Sinyal Tarama** (Tarama → SDR/IQ): LNB IF spektrumunun IQ kaydında
+  FFT/Welch ile taşıyıcıları bulur, frekansları otomatik transponder yapar.
+  Örnek: `samples/ornek-iq.raw` + `tools/test_iqscan.py` (5/5).
+  Kulaklık jakının uydu alamayacağının sayısal açıklaması ve mimari için:
+  [docs/TEK-KABLO-SDR.md](docs/TEK-KABLO-SDR.md)
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)

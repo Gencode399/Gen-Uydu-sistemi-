@@ -11,7 +11,7 @@ import com.genuydu.receiver.usb.UsbTsStream
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
-enum class ScanProvider { VIRTUAL, TS_FILE, SATIP, USB }
+enum class ScanProvider { VIRTUAL, TS_FILE, SATIP, USB, SDR_IQ }
 
 data class ScanProgress(
     val currentTransponder: String = "",
@@ -202,6 +202,70 @@ class ScanEngine(private val db: UyduDb) {
                 )
             )
         }.apply { isDaemon = true; name = "scan-usb" }.start()
+    }
+
+    /**
+     * SDR spektrum taramasi: IQ dosyasindaki tasiyicilari bulur, RF frekansina
+     * cevirir ve transponder olarak kaydeder.
+     *
+     * RF = LO + IF, IF merkez = fs/2 + merkezOfset. Ornegin LO=10600 MHz,
+     * IF=1194 MHz -> RF 11794 MHz. Sembol orani banttan tahmin edilir
+     * (SR ~ bant/1.2). Polarizasyon spektrumdan bilinemez; varsayilan V.
+     */
+    fun scanIqFile(
+        inputStream: InputStream,
+        satelliteId: Long,
+        loMHz: Int,
+        fsHz: Double,
+        onProgress: (ScanProgress) -> Unit
+    ) {
+        Thread {
+            onProgress(ScanProgress(message = "SDR spektrumu çözümleniyor..."))
+            try {
+                val (re, im) = SdrSpectrumScanner.readIqInt16(inputStream)
+                val carriers = SdrSpectrumScanner.scan(re, im, fsHz)
+                val existing = db.transponders(satelliteId)
+                var added = 0
+                for (c in carriers) {
+                    if (cancelled.get()) break
+                    val ifHz = fsHz / 2.0 + c.centerOffsetHz
+                    val rfMHz = ((loMHz * 1_000_000.0 + ifHz) / 1_000_000.0).let { Math.round(it).toInt() }
+                    if (rfMHz !in 9000..14000) continue
+                    val srKs = Math.round(c.bandwidthHz * 0.85 / 1000.0).toInt().coerceAtLeast(1000)
+                    if (existing.any { Math.abs(it.freqMhz - rfMHz) <= 1 }) continue
+                    db.insertTransponder(
+                        Transponder(
+                            satelliteId = satelliteId,
+                            freqMhz = rfMHz,
+                            polarization = com.genuydu.receiver.data.Polarization.V,
+                            symbolRate = srKs,
+                            fec = com.genuydu.receiver.data.Fec.AUTO,
+                            name = "SDR bulumu (SNR ${String.format("%.0f", c.snrDb)} dB)"
+                        )
+                    )
+                    added++
+                    onProgress(ScanProgress("$rfMHz MHz", added, "Bulundu: $rfMHz MHz (SR ~$srKs)"))
+                }
+                onProgress(
+                    ScanProgress(
+                        message = if (cancelled.get()) "SDR tarama iptal edildi ($added transponder)"
+                        else "SDR tarama bitti: $added transponder frekanslara eklendi. " +
+                            "Şimdi bunları normal (SAT>IP/USB) taramayla tarayın.",
+                        foundChannels = added,
+                        running = false
+                    )
+                )
+            } catch (e: Exception) {
+                onProgress(
+                    ScanProgress(
+                        message = "SDR tarama hatası: ${e.message ?: "IQ okunamadı"}",
+                        running = false
+                    )
+                )
+            } finally {
+                runCatching { inputStream.close() }
+            }
+        }.apply { isDaemon = true; name = "scan-sdr" }.start()
     }
 
     /** TsParser sonucunu veritabanina yazar; eklenen/guncellenen kanal sayisini doner. */
