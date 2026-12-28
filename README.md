@@ -279,6 +279,22 @@ Doğrudan modda pacing PCR'dan hesaplanan gerçek yayın hızında yapılır
 döngüler. Böylece görüntü daha **ilk saniyede** gelir — DVB-S2 zinciri
 ise hâlâ birebir aynı kaliteyle çalışmaya devam eder.
 
+### V7.4 — Internetsiz calisma kaniti
+
+`tools/test_offline.py` tum zinciri harici ag olmadan sinar. Izole ag
+alaninda bile (dis arayuz yok, dis baglanti `OSError` ile reddediliyor)
+su kontrollerin tamami gecti:
+kanal kesfi (TRT 1), HLS playlist, TS segmenti (sync 0x47), yerel
+`hls.min.js` (413.181 B, CDN yok), ana sayfa. Yani calisma aninda
+**hicbir internet baglantisi gerekmez**; tek disari cikis secenegi,
+istenirse ev agindaki SAT>IP sunucusuna LAN uzerinden baglantidir
+(o da internet degil, yerel agdir).
+
+```bash
+unshare -rn python3 tools/test_offline.py --izolasyon   # tam izolasyon testi
+python3 tools/test_offline.py                           # normal modda ayni kontroller
+```
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)
