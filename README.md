@@ -315,6 +315,27 @@ python3 tools/test_offline.py                           # normal modda ayni kont
   artefakt olarak yükler. Sandbox'ta JDK/SDK olmadığından derleme
   GitHub üzerinde yapılır; artefakt "gen-uydu-apk" adıyla indirilebilir.
 
+### V8.1 — Tüm kanallar aynı anda CANLI (tek komut, internetsiz)
+
+```bash
+python3 tools/canli_alici.py --tum-kanallar-ts --port 8080
+```
+11 kanalın tamamı (TRT 1, TRT Spor, TRT Çocuk, TRT Belgesel, TRT 2,
+TRT Haber, ATV, Show TV, Kanal D, Star TV, TLC) **aynı anda** beslenir;
+her kanalın kendi hub'ı, kendi TS akışı ve kendi HLS çıktısı vardır:
+`/kanal/<slug>.ts`, `/kanal/<slug>.m3u8`, `/izle?k=<slug>`.
+Ana sayfa 11 kanalı da listeler; `/kanallar.json` hepsinin durumunu verir.
+
+- `--tum-kanallar-iq`: aynı çok-kanal düzenini gerçek DVB-S2
+  demodülasyonuyla besler (her kanal kendi modülasyonuyla —
+  3/4 veya 5/6 — yine internetsiz).
+- Gerçek yayında kaynak SAT>IP olursa da aynı çok-kanal sayfası
+  geçerlidir (`--satip-host`, yerel ağ).
+
+APK notu: GitHub Actions'ta SDK kurulumu düzeltildi; Kotlin derleme
+adımındaki hata ayrıntıları sandbox ağından okunamadığı için bir
+sonraki adımda `::error::` açıklamalarıyla görünür yapılıp düzeltilecek.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)

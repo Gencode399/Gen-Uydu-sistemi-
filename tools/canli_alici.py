@@ -226,6 +226,9 @@ def filtered_chunks_hub(hub, service_id, stop_flag):
 class App:
     def __init__(self):
         self.hub = TsHub()
+        self.hubs = {}      # slug -> TsHub (tum-kanallar modu)
+        self.demods = {}    # slug -> StreamDemod
+        self.multi = False
         self.demod = None
         self.ff = find_ffmpeg()
         self.hls = {}  # (service_id) -> HlsSession
@@ -234,18 +237,19 @@ class App:
         self.source_desc = "-"
         self.proc_holder = []  # rtl_sdr
 
-    def hls_session(self, service_id):
+    def hls_session(self, service_id, hub=None, key=None):
         if not self.ff:
             return None
+        key = str(key if key is not None else service_id)
         with self.hls_lock:
-            s = self.hls.get(service_id)
+            s = self.hls.get(key)
             if s is not None and s.proc.poll() is not None:
                 s.close()
-                del self.hls[service_id]
+                del self.hls[key]
                 s = None
             if s is None:
-                s = HlsSession(self.hub, service_id, self.ff)
-                self.hls[service_id] = s
+                s = HlsSession(hub or self.hub, service_id, self.ff)
+                self.hls[key] = s
             s.last_used = time.time()
             return s
 
@@ -314,8 +318,41 @@ def make_handler():
                 pass
 
         # ------------------------------------------------------------ sayfalar
+        def index_multi(self):
+            rows = ""
+            for ch in KM.CHANNELS:
+                hub = APP.hubs.get(ch["slug"])
+                svcs = hub.channels() if hub else []
+                nm = html.escape(ch["ad"])
+                tp = f"{ch['freq']}{ch['pol']} SR{ch['sr']} FEC{ch['fec']}"
+                durum = "yayinda" if svcs else "aciyor..."
+                rows += (
+                    f'<div class="k"><div class="ka">{nm}'
+                    f' <span style="color:#8ea6c0;font-size:12px">{html.escape(tp)}</span>'
+                    f' <span style="color:#7ee2a0;font-size:12px">{durum}</span></div>'
+                    f'<div class="kl"><a class="b" href="/izle?k={ch["slug"]}">Tarayicida izle</a> '
+                    f'<a class="b s" href="/kanal/{ch["slug"]}.ts">TS (VLC)</a></div></div>'
+                )
+            body = f"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<meta http-equiv="refresh" content="6">
+<title>GEN Uydu - Tum Kanallar Canli</title><style>
+body{{background:#0b1220;color:#e5edf7;font-family:system-ui,sans-serif;margin:24px}}
+h1{{font-size:20px}} .k{{background:#16233a;border-radius:10px;padding:12px 16px;margin:10px 0}}
+.ka{{font-weight:700;font-size:16px}} .kl{{margin-top:8px}}
+a.b{{background:#2f7cf6;color:#fff;text-decoration:none;padding:7px 12px;border-radius:8px}}
+a.s{{background:#334155}} .durum{{color:#9fb3c8;font-size:13px;margin:14px 0}}
+</style></head><body>
+<h1>GEN Uydu - Tum Kanallar (canli, internetsiz)</h1>
+<div class="durum">Kaynak: {html.escape(APP.source_desc)}</div>
+{rows}
+</body></html>"""
+            self.send_body(200, "text/html; charset=utf-8", body.encode())
+
         def index(self):
             chans = APP.hub.channels()
+            if getattr(APP, "multi", False):
+                self.index_multi()
+                return
             rows = ""
             if not chans:
                 rows = ("<p>Henüz kanal yok — sinyal çözülüyor. "
@@ -352,19 +389,44 @@ pilot: {st.get('pilots')} · LDPC hatası: {st.get('ldpc_fail', 0)} · ffmpeg: {
             from urllib.parse import parse_qs
             qs = parse_qs(urlparse(self.path).query)
             n = qs.get("n", ["1"])[0]
+            kk = qs.get("k", [None])[0]
+            target = kk if kk else n
             body = f"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
 <title>GEN Uydu — İzle</title><style>body{{background:#000;color:#fff;font-family:system-ui;margin:0}}
 video{{width:100%;height:100vh;background:#000}}</style></head><body>
 <video id="v" controls autoplay muted playsinline></video>
 <script src="/hls.min.js"></script><script>
-var v=document.getElementById('v'), url='/kanal/{html.escape(n)}.m3u8';
+var v=document.getElementById('v'), url='/kanal/{html.escape(target)}.m3u8';
 if (window.Hls && Hls.isSupported()) {{ var h=new Hls({{liveSyncDurationCount:3}}); h.loadSource(url); h.attachMedia(v); h.on(Hls.Events.ERROR,function(e,d){{ if(d.fatal&&d.type===Hls.ErrorTypes.NETWORK_ERROR) h.startLoad(); }}); }}
 else if (v.canPlayType('application/vnd.apple.mpegurl')) {{ v.src=url; }}
-else {{ document.body.insertAdjacentHTML('beforeend','<p style="padding:16px">Bu tarayıcı HLS oynatamıyor; VLC ile /kanal/{html.escape(n)}.ts adresini açın.</p>'); }}
+else {{ document.body.insertAdjacentHTML('beforeend','<p style="padding:16px">Bu tarayıcı HLS oynatamıyor; VLC ile /kanal/{html.escape(target)}.ts adresini açın.</p>'); }}
 </script></body></html>"""
             self.send_body(200, "text/html; charset=utf-8", body.encode())
 
         def channels_json(self):
+            if getattr(APP, "multi", False):
+                out = {"durum": {}, "kaynak": APP.source_desc,
+                       "ffmpeg": bool(APP.ff), "kanallar": []}
+                for ch in KM.CHANNELS:
+                    hub = APP.hubs.get(ch["slug"])
+                    svcs = hub.channels() if hub else []
+                    dm = APP.demods.get(ch["slug"])
+                    entry = {
+                        "slug": ch["slug"], "name": ch["ad"],
+                        "provider": ch["provider"],
+                        "freq": f"{ch['freq']}{ch['pol']}", "sr": ch["sr"],
+                        "fec": ch["fec"], "sira": 0,
+                        "ts": f"/kanal/{ch['slug']}.ts",
+                        "hls": f"/kanal/{ch['slug']}.m3u8",
+                        "hazir": bool(svcs),
+                    }
+                    if dm is not None:
+                        entry["frames"] = dm.stats["frames"]
+                        entry["cfo_hz"] = dm.stats["cfo_hz"]
+                    out["kanallar"].append(entry)
+                self.send_body(200, "application/json",
+                               json.dumps(out, ensure_ascii=False).encode())
+                return
             chans = APP.hub.channels()
             st = dict(APP.demod.stats) if APP.demod else {}
             st.pop("ldpc_iters", None)
@@ -384,10 +446,15 @@ else {{ document.body.insertAdjacentHTML('beforeend','<p style="padding:16px">Bu
 
         # ------------------------------------------------------------ akışlar
         def stream_ts(self, idx_s):
-            chans = APP.hub.channels()
+            hub = APP.hub
             if idx_s is None:
                 sid = None
+            elif idx_s in APP.hubs:
+                hub = APP.hubs[idx_s]
+                svcs = hub.channels()
+                sid = svcs[0].service_id if svcs else 1
             else:
+                chans = APP.hub.channels()
                 try:
                     n = int(idx_s)
                 except ValueError:
@@ -406,15 +473,15 @@ else {{ document.body.insertAdjacentHTML('beforeend','<p style="padding:16px">Bu
             if sid is None:
                 offset = APP.hub.buf_start
                 while True:
-                    chunk, offset = APP.hub.get_chunk(offset)
+                    chunk, offset = hub.get_chunk(offset)
                     if not chunk:
-                        if APP.hub.closed:
+                        if hub.closed:
                             break
                         continue
                     self.wfile.write(chunk)
                     self.wfile.flush()
             else:
-                for chunk in filtered_chunks_hub(APP.hub, sid, APP.stop_event):
+                for chunk in filtered_chunks_hub(hub, sid, APP.stop_event):
                     self.wfile.write(chunk)
                     self.wfile.flush()
 
@@ -423,22 +490,30 @@ else {{ document.body.insertAdjacentHTML('beforeend','<p style="padding:16px">Bu
                 self.send_body(503, "text/plain",
                                b"ffmpeg bulunamadi; TS baglantisini kullanin")
                 return
-            chans = APP.hub.channels()
-            try:
-                n = int(idx_s)
-            except ValueError:
-                self.send_body(400, "text/plain", b"gecersiz")
-                return
-            if n < 1 or n > len(chans):
-                self.send_body(404, "text/plain", b"kanal yok")
-                return
-            sid = chans[n - 1].service_id
-            s = APP.hls_session(sid)
+            hub = APP.hub
+            key = idx_s
+            if idx_s in APP.hubs:
+                hub = APP.hubs[idx_s]
+                svcs = hub.channels()
+                sid = svcs[0].service_id if svcs else 1
+            else:
+                chans = APP.hub.channels()
+                try:
+                    n = int(idx_s)
+                except ValueError:
+                    self.send_body(400, "text/plain", b"gecersiz")
+                    return
+                if n < 1 or n > len(chans):
+                    self.send_body(404, "text/plain", b"kanal yok")
+                    return
+                sid = chans[n - 1].service_id
+                key = str(sid)
+            s = APP.hls_session(sid, hub=hub, key=key)
             for _ in range(50):
                 pl = s.playlist()
                 if pl:
                     txt = pl.decode("utf-8", "replace")
-                    txt = re.sub(r"(?m)^(seg\d+\.ts)$", rf"/hls/{sid}/\1", txt)
+                    txt = re.sub(r"(?m)^(seg\d+\.ts)$", rf"/hls/{key}/\1", txt)
                     self.send_body(200, "application/vnd.apple.mpegurl",
                                    txt.encode())
                     return
@@ -451,14 +526,10 @@ else {{ document.body.insertAdjacentHTML('beforeend','<p style="padding:16px">Bu
             if len(parts) != 3:
                 self.send_body(404, "text/plain", b"yok")
                 return
-            try:
-                sid = int(parts[1])
-            except ValueError:
-                self.send_body(404, "text/plain", b"yok")
-                return
+            key = parts[1]
             name = os.path.basename(unquote(parts[2]))
             with APP.hls_lock:
-                s = APP.hls.get(sid)
+                s = APP.hls.get(key)
             if s is None:
                 self.send_body(404, "text/plain", b"oturum yok")
                 return
@@ -584,7 +655,8 @@ def ts_duration(path):
     return None
 
 
-def ts_file_thread(path, out_file=None, speed=1.0, loop=False):
+def ts_file_thread(path, out_file=None, speed=1.0, loop=False, hub=None):
+    hub = hub or APP.hub
     """TS dosyasini dogrudan hub'a besler — uydu yok, DVB-S2 yok.
 
     speed=1: gerçek zamanlı hıza pacing; speed=0: pacing yok (tam hız);
@@ -603,7 +675,7 @@ def ts_file_thread(path, out_file=None, speed=1.0, loop=False):
                     chunk = f.read(65536)
                     if not chunk:
                         break
-                    APP.hub.push(chunk)
+                    hub.push(chunk)
                     if out_file:
                         out_file.write(chunk)
                     sent += len(chunk)
@@ -616,30 +688,31 @@ def ts_file_thread(path, out_file=None, speed=1.0, loop=False):
     except Exception as e:
         print(f"[ts] hata: {e}", file=sys.stderr)
     finally:
-        APP.hub.close()
+        hub.close()
         if out_file:
             out_file.close()
 
 
-def reader_thread(source, demod, out_file=None):
+def reader_thread(source, demod, out_file=None, hub=None):
+    hub = hub or APP.hub
     try:
         for re, im in source:
             if APP.stop_event.is_set():
                 break
             ts = demod.feed(re, im)
             if ts:
-                APP.hub.push(ts)
+                hub.push(ts)
                 if out_file:
                     out_file.write(ts)
         ts = demod.flush()
         if ts:
-            APP.hub.push(ts)
+            hub.push(ts)
             if out_file:
                 out_file.write(ts)
     except Exception as e:
         print(f"[alıcı] hata: {e}", file=sys.stderr)
     finally:
-        APP.hub.close()
+        hub.close()
         if out_file:
             out_file.close()
 
@@ -738,6 +811,10 @@ def main():
     ap.add_argument("--kanal", help="kanal modeli slug (örn atv) — IQ dosyasi")
     ap.add_argument("--kanallar", action="store_true",
                     help="kanal katalogunu goster")
+    ap.add_argument("--tum-kanallar-ts", action="store_true",
+                    help="tum kanallari dogrudan TS ile canli cek (internetsiz)")
+    ap.add_argument("--tum-kanallar-iq", action="store_true",
+                    help="tum kanallari IQ DVB-S2 demodulasyonu ile canli cek")
     ap.add_argument("--ts", help="Dogrudan TS dosyasi (uydu/DVB-S2 yok)")
     ap.add_argument("--ts-hiz", type=float, default=1.0,
                     help="TS pacing hizi (1=gercek zaman, 0=pacing yok)")
@@ -756,7 +833,12 @@ def main():
 
     satip_url_str = None
     ts_direct = None
-    if args.satip_host:
+    if args.tum_kanallar_ts or args.tum_kanallar_iq:
+        APP.multi = True
+        APP.source_desc = ("Tum kanallar CANLI internetsiz: "
+                           + ("dogrudan TS" if args.tum_kanallar_ts
+                              else "IQ DVB-S2 demodulasyon"))
+    elif args.satip_host:
         satip_url_str = satip_url(args.satip_host, args.satip_freq,
                                   args.satip_pol, args.satip_sr,
                                   args.satip_fec)
@@ -790,7 +872,23 @@ def main():
 
     out_file = open(args.cikti, "wb") if args.cikti else None
     APP.stop_event = threading.Event()
-    if satip_url_str is not None:
+    if APP.multi:
+        for ch in KM.CHANNELS:
+            hub = TsHub()
+            APP.hubs[ch["slug"]] = hub
+            if args.tum_kanallar_ts:
+                th = threading.Thread(target=ts_file_thread,
+                                      args=(KM.ts_path(ch), None, 1.0, True, hub),
+                                      daemon=True, name=f"ts-{ch['slug']}")
+            else:
+                dm = D.StreamDemod(KM.MODEL_FS, KM.MODEL_SR, ch["fec"])
+                APP.demods[ch["slug"]] = dm
+                th = threading.Thread(target=reader_thread,
+                                      args=(file_source(KM.raw_path(ch), "uint8"), dm, None, hub),
+                                      daemon=True, name=f"iq-{ch['slug']}")
+            th.start()
+        t = threading.current_thread()
+    elif satip_url_str is not None:
         t = threading.Thread(target=satip_thread,
                              args=(satip_url_str, out_file),
                              daemon=True, name="satip")
@@ -806,7 +904,8 @@ def main():
                              daemon=True, name="demod")
     reap = threading.Thread(target=APP.reap_hls, daemon=True, name="hls-reap")
     reap.start()
-    t.start()
+    if not APP.multi:
+        t.start()
 
     server = ThreadingHTTPServer((args.host, args.port), make_handler())
     print(f"Canlı alıcı çalışıyor: http://{args.host}:{args.port}/")
@@ -830,7 +929,8 @@ def main():
         shutdown()
     finally:
         APP.stop_event.set()
-        t.join(timeout=5)
+        if not APP.multi:
+            t.join(timeout=5)
         APP.hub.close()
         server.server_close()
     return 0
