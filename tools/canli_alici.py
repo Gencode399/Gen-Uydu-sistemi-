@@ -554,6 +554,72 @@ def satip_thread(url, out_file=None):
             out_file.close()
 
 
+def _pcrs_in(data):
+    out = []
+    for i in range(0, len(data) - 187, 188):
+        if data[i] != 0x47:
+            continue
+        afc = (data[i + 3] >> 4) & 3
+        if afc in (2, 3) and i + 12 < len(data):
+            afl = data[i + 4]
+            if afl >= 7 and (data[i + 5] & 0x10):
+                b = data[i + 6:i + 12]
+                out.append((b[0] << 25) | (b[1] << 17) | (b[2] << 9)
+                           | (b[3] << 1) | (b[4] >> 7))
+    return out
+
+
+def ts_duration(path):
+    """TS suresi tahmini (ilk/son PCR farki, saniye)."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        first = _pcrs_in(f.read(188 * 256))
+        f.seek(max(0, size - 188 * 256))
+        last = _pcrs_in(f.read(188 * 256))
+    if first and last:
+        d = (last[-1] - first[0]) / 90000.0
+        if d > 0:
+            return d
+    return None
+
+
+def ts_file_thread(path, out_file=None, speed=1.0, loop=False):
+    """TS dosyasini dogrudan hub'a besler — uydu yok, DVB-S2 yok.
+
+    speed=1: gerçek zamanlı hıza pacing; speed=0: pacing yok (tam hız);
+    loop=True: dosya bitince başa dön."""
+    dur = ts_duration(path)
+    size = os.path.getsize(path)
+    bps = (size / dur) if dur else 65536.0
+    if speed > 0:
+        bps *= speed
+    try:
+        while not APP.stop_event.is_set():
+            sent = 0
+            start = time.time()
+            with open(path, "rb") as f:
+                while not APP.stop_event.is_set():
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    APP.hub.push(chunk)
+                    if out_file:
+                        out_file.write(chunk)
+                    sent += len(chunk)
+                    if speed > 0:
+                        bekle = start + sent / bps - time.time()
+                        if bekle > 0:
+                            time.sleep(min(bekle, 0.25))
+            if not loop:
+                break
+    except Exception as e:
+        print(f"[ts] hata: {e}", file=sys.stderr)
+    finally:
+        APP.hub.close()
+        if out_file:
+            out_file.close()
+
+
 def reader_thread(source, demod, out_file=None):
     try:
         for re, im in source:
@@ -668,6 +734,11 @@ def main():
     ap.add_argument("--satip-pol", default="v")
     ap.add_argument("--satip-sr", type=int, default=30000)
     ap.add_argument("--satip-fec", default="34")
+    ap.add_argument("--ts", help="Dogrudan TS dosyasi (uydu/DVB-S2 yok)")
+    ap.add_argument("--ts-hiz", type=float, default=1.0,
+                    help="TS pacing hizi (1=gercek zaman, 0=pacing yok)")
+    ap.add_argument("--ts-dongu", action="store_true",
+                    help="TS dosyasini dongule")
     ap.add_argument("--lo-mhz", type=int, default=10600)
     args = ap.parse_args()
 
@@ -675,6 +746,7 @@ def main():
         return run_scan(args)
 
     satip_url_str = None
+    ts_direct = None
     if args.satip_host:
         satip_url_str = satip_url(args.satip_host, args.satip_freq,
                                   args.satip_pol, args.satip_sr,
@@ -687,6 +759,9 @@ def main():
         source = file_source(TRT1_MODEL_RAW, "uint8")
         APP.source_desc = (f"TRT 1 ozel modeli (11794V, IF 1194MHz olcekli) "
                            f"FS={args.fs} SR={args.sr} MODCOD={args.rate}")
+    elif args.ts:
+        ts_direct = args.ts
+        APP.source_desc = f"TS dosyasi (uydu/DVB-S2 yok): {args.ts}"
     elif args.rtl_sdr:
         if not args.if_freq:
             ap.error("--rtl-sdr için --if-freq gerekli (örn 1194M)")
@@ -705,6 +780,11 @@ def main():
         t = threading.Thread(target=satip_thread,
                              args=(satip_url_str, out_file),
                              daemon=True, name="satip")
+    elif ts_direct is not None:
+        t = threading.Thread(target=ts_file_thread,
+                             args=(ts_direct, out_file, args.ts_hiz,
+                                   args.ts_dongu),
+                             daemon=True, name="tsfile")
     else:
         APP.demod = D.StreamDemod(args.fs, args.sr, args.rate)
         t = threading.Thread(target=reader_thread,

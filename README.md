@@ -263,6 +263,22 @@ transponderlar yerel SAT>IP sunucusundan (yine internetsiz) izlenir. Ayrıntı:
   doğrudan hub'a akar, aynı `/kanal/<n>.ts` ve HLS servisleri çalışır.
   Anten/LNB tarafı: dikey polarizasyon (13V + 22 kHz, LO 10600).
 
+### V7.3 — Modlar ayrıldı: uydu/DVB-S2'siz doğrudan oynatma da var
+
+Alıcı artık dört net modda çalışır (önceki modlar aynen durur):
+
+| Mod | Komut | Ne yapar |
+|---|---|---|
+| Doğrudan TS | `--ts samples/trt1-model.ts --ts-dongu` | **Uydu yok, DVB-S2 yok** — TS dosyasını besler; kanal listesi + HLS + tarayıcı oynatma anında |
+| TRT 1 modeli (IQ) | `--trt1-model` | Bozuk IQ → kendi DVB-S2 demodülatörümüz → TS |
+| Gerçek TRT 1 | `--satip-host <ip>` | SAT>IP sunucusundan gerçek TRT 1 HD (11794V30000 3/4) |
+| RTL-SDR canlı | `--rtl-sdr --if-freq 1194M --sr 1000000 --rate 3/4` | Anten IF → IQ → demodülasyon |
+
+Doğrudan modda pacing PCR'dan hesaplanan gerçek yayın hızında yapılır
+(`--ts-hiz` ile hızlandırılabilir, 0 = pacing yok); `--ts-dongu` dosyayı
+döngüler. Böylece görüntü daha **ilk saniyede** gelir — DVB-S2 zinciri
+ise hâlâ birebir aynı kaliteyle çalışmaya devam eder.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)
