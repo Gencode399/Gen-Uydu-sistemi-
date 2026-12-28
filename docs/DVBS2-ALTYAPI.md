@@ -118,11 +118,39 @@ ağdaki SAT>IP sunucusu (yine internetsiz) yoludur.
   tabak LNB IF (950–2150 MHz) + RTL-SDR IQ, SAT>IP sunucusu, USB DVB tuner
   veya IQ dosyasıdır (bkz. `docs/ANDROID-ALTYAPI.md`, `docs/TEK-KABLO-SDR.md`).
 
+## Akış (streaming) demodülatörü — V7
+
+`StreamDemod` (tools/dvbs2.py) batch demodülatörün durum tutan hâlidir:
+eşleme filtresi kuyruğu, CFO kestirimi/kilidi, Gardner+PLL durumu ve kare
+durum makinesi beslemeler arasında korunur; `feed(re, im)` TS baytları
+döndürür, `flush()` kalanı kapatır. Batch ile birebir eşitlik testle
+kanıtlıdır (`test_dvbs2.py stream`, iki pilot modu × iki blok boyutu).
+
+Deneyle bulunan akış tuzakları (batch'te gizliydi):
+- **Global argmax ilk kareyi atlar:** tam arabellekte en güçlü başlık ikinci
+  kare olabilir; ilk güçlüyü global argmax seçmek ilk karenin başlığını
+  sessizce düşürür. Çözüm: edinimde yerel-maksimum adayları sırayla dene,
+  LDPC ile doğrula; hiç kilitlenilmediyse yalnızca ilk kare penceresinde
+  argmax kullan (batch davranışı).
+- **Kilitli takip şarttır:** her karede global en güçlü başlık zamanla
+  kayan konumlarda yanlış kilide kayabilir. Çözüm: kilit sonrası her kare
+  beklenen konumdan ~3000 sembol geriye ait pencerede aranır (batch'teki
+  sıralı senkron ile aynı mantık); pencere zayıflarsa yeniden edinime düşülür.
+- **Zamanlama sınırı:** Gardner ilk sembolü atladığında ilk başlık −1
+  konumuna düşer; batch'teki 8 sıfır sembol dolgusu akışta da gerekli
+  (başlangıç arabelleğine eklenir).
+- **Kırpma kuralı:** veri yetersizken güçlü başlık adayında başa kırpma
+  yapılmamalı — başlık kaybolur. Aday konumu korunur, veri beklenir.
+
+Canlı program `tools/canli_alici.py` bu akışı HTTP yayıncısına bağlar
+(IQ dosyası / `rtl_sdr` borusu → TS → kanal listesi → TS/HLS servisleri).
+
 ## Çalıştırma
 
 ```bash
 pip install numpy          # demo PNG için ayrıca imageio-ffmpeg (varsa)
-python3 tools/test_dvbs2.py        # gf / bch / ldpc / iq bölümleri
+python3 tools/test_dvbs2.py        # gf / bch / ldpc / iq / stream bölümleri
+python3 tools/canli_alici.py --tarama   # IF bandı taşıyıcı taraması (rtl_sdr gerekir)
 python3 tools/test_dvbs2.py iq     # yalnızca IQ döngüsü (~10 sn)
 python3 tools/demo_goruntu.py      # görüntü IQ → PNG (SHA-256 kanıtlı)
 python3 tools/demo_yayin.py        # H.264 yayın IQ → TS → kare (SHA-256 kanıtlı)

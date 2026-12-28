@@ -89,9 +89,42 @@ def iq_check():
                 if a != b:
                     print(f"  ilk fark bayt {i}: got={a:#x} exp={b:#x}"); break
 
+def stream_check():
+    """StreamDemod: blok blok beslemede batch demodulate ile birebir ayni TS."""
+    ts = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "samples", "ornek-trt-kanallari.ts"), "rb").read()
+    rate, sr, fs = "3/4", 1_000_000, 2_000_000
+    info = RATES[rate]
+    per_frame = ((info["kbch"] - 80) // 8 // 188) * 188
+    payloads, expect = [], bytearray()
+    for f in range(3):
+        chunk = ts[f*per_frame:(f+1)*per_frame]
+        chunk = chunk + b"\xff" * (per_frame - len(chunk))
+        expect += chunk
+        payloads.append(D.ts_to_bbframe_bits(bytes(chunk), rate))
+    expect = bytes(expect)
+    all_ok = True
+    for pilots, snr, cfo, ppm in [(False, 12.0, 1500.0, 0.0), (True, 9.0, -3000.0, 25.0)]:
+        iq = D.tx_waveform(payloads, rate, sr, fs, snr_db=snr, cfo_hz=cfo, ppm=ppm, pilots=pilots)
+        batch, _ = D.demodulate(iq, fs, sr, rate)
+        sd = D.StreamDemod(fs, sr, rate)
+        out = bytearray()
+        i = 0
+        stride = 16384
+        while i < len(iq):
+            seg = iq[i:i+stride]
+            out += sd.feed(seg.real, seg.imag)
+            i += stride
+        out += sd.flush()
+        ok = bytes(out) == expect and bytes(out) == batch[:len(expect)]
+        all_ok = all_ok and ok
+        print(f"STREAM pilots={pilots}: ok={ok} len={len(out)} stats_frames={sd.stats['frames']} ldpc_fail={sd.stats['ldpc_fail']}")
+    print("stream tamami:", "OK" if all_ok else "FAIL")
+
+
 if __name__ == "__main__":
     part = sys.argv[1] if len(sys.argv) > 1 else "all"
     if part in ("all", "gf"): gf_check()
     if part in ("all", "bch"): bch_check()
     if part in ("all", "ldpc"): ldpc_check()
     if part in ("all", "iq"): iq_check()
+    if part in ("all", "stream"): stream_check()

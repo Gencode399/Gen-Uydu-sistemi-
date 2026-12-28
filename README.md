@@ -211,6 +211,28 @@ Dürüst sınır: RTL-SDR ≤ ~1,5 Msps taşıyıcı çözer (USB yolu); yüksek
 transponderlar yerel SAT>IP sunucusundan (yine internetsiz) izlenir. Ayrıntı:
 `docs/DVBS2-ALTYAPI.md`.
 
+## V7 — Canlı alıcı: gerçekten çalıştırılabilir yayın çekimi
+
+- **`tools/dvbs2.py` içinde `StreamDemod`** (durum tutan akış demodülatörü):
+  blok blok IQ beslenir, TS parçaları anında çıkar. Batch `demodulate()` ile
+  **birebir aynı** sonuç (test: `python3 tools/test_dvbs2.py stream`).
+  Edinim stratejisi gerçek alıcılardaki gibidir: önce aday başlık taraması +
+  LDPC doğrulaması, sonra kilitli takip (her karede beklenen konumdan arama
+  penceresi). İlk kareyi atlama ve zamanlama sınır hataları deneyle bulunup
+  düzeltildi (8 sıfır sembol dolgusu batch ile aynı hile).
+- **`tools/canli_alici.py`** — internetsiz canlı alıcı programı:
+  RTL-SDR borusu (`--rtl-sdr --if-freq 1194M`) veya IQ dosyası (`--dosya`)
+  → akış demodülasyon → kanal keşfi (`TsParser`) → HTTP üzerinden
+  `/canli.ts` (tümü), `/kanal/<n>.ts` (tek kanal, VLC), `/kanal/<n>.m3u8`
+  HLS (ffmpeg varsa tarayıcıda izleme sayfası `/izle`). `--tarama` ile
+  950–2150 MHz IF bandı taşıyıcı taraması.
+- **Kanıt (dosyadan uçtan uca):** `samples/ornek-yayin.raw` (bozuk IQ:
+  SNR 8 dB, CFO −2500 Hz, 40 ppm, pilotlu) → 33 kare çözüldü, kanal bulundu
+  (Service01), `/canli.ts` bayt-birebir (198.528 B), ffmpeg 60/60 kare.
+  Çalıştır: `python3 tools/canli_alici.py --dosya samples/ornek-yayin.raw
+  --format uint8 --fs 2000000 --sr 1000000 --rate 3/4` → tarayıcıda
+  `http://127.0.0.1:8080/`.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)

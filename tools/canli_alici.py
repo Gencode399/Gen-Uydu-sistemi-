@@ -1,0 +1,678 @@
+#!/usr/bin/env python3
+"""
+GEN Uydu — Canlı Alıcı (internetsiz yayın çekirdeği).
+
+RTL-SDR IQ akışını (dosya veya canlı rtl_sdr borusu) kendi DVB-S2
+demodülatörümüzle çözer, TS'i kanal kanal HTTP üzerinden yayınlar:
+  GET /                 kanal listesi sayfası
+  GET /kanallar.json    kanal + durum bilgisi
+  GET /canli.ts         tüm çözülmüş TS akışı (VLC/ffplay)
+  GET /kanal/<n>.ts     n. kanalın süzülmüş TS akışı
+  GET /kanal/<n>.m3u8   n. kanal HLS (tarayıcıda izle; ffmpeg gerekir)
+
+Kullanım:
+  # RTL-SDR ile canlı (çanak+LNB koaksiyeli RTL-SDR'a bağlı, IF frekansı ver):
+  python3 tools/canli_alici.py --rtl-sdr --if-freq 1194M --sr 1000000 --rate 3/4
+  # Önce taşıyıcı tara:
+  python3 tools/canli_alici.py --tarama
+  # IQ dosyasından:
+  python3 tools/canli_alici.py --dosya kayit.raw --format uint8 \
+      --fs 2048000 --sr 1000000 --rate 3/4
+Sonra tarayıcıda http://127.0.0.1:8080 (veya VLC'de /kanal/1.ts adresi).
+"""
+import argparse
+import html
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, unquote
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numpy as np
+import dvbs2 as D
+from tsparser import TsParser
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+# ---------------------------------------------------------------------------
+def parse_freq(s):
+    """'1194M' / '1.194G' / '2048000' -> Hz (int)"""
+    s = str(s).strip()
+    mult = 1
+    if s[-1:] in "Mm":
+        mult = 1_000_000
+        s = s[:-1]
+    elif s[-1:] in "Gg":
+        mult = 1_000_000_000
+        s = s[:-1]
+    elif s[-1:] in "Kk":
+        mult = 1_000
+        s = s[:-1]
+    return int(float(s) * mult)
+
+
+def uint8_to_iq(raw):
+    v = np.frombuffer(raw, dtype=np.uint8).astype(np.float64)
+    if len(v) % 2:
+        v = v[:-1]
+    re = (v[0::2] - 127.5) / 127.5
+    im = (v[1::2] - 127.5) / 127.5
+    return re, im
+
+
+# ---------------------------------------------------------------------------
+class TsHub:
+    """Çözülmüş TS için halka tampon + kanal ayrıştırıcı + bekleyen istemciler."""
+
+    def __init__(self, cap_bytes=16 * 1024 * 1024):
+        self.parser = TsParser()
+        self.buf = bytearray()
+        self.buf_start = 0
+        self.cap = cap_bytes
+        self.cond = threading.Condition()
+        self.closed = False
+        self.total_frames = 0
+
+    def push(self, data):
+        if not data:
+            return
+        self.parser.feed(data)
+        with self.cond:
+            self.buf += data
+            if len(self.buf) > self.cap:
+                drop = ((len(self.buf) - self.cap) // 188) * 188
+                del self.buf[:drop]
+                self.buf_start += drop
+            self.cond.notify_all()
+
+    def close(self):
+        with self.cond:
+            self.closed = True
+            self.cond.notify_all()
+
+    def channels(self):
+        return self.parser.channel_list()
+
+    def get_chunk(self, offset, timeout=2.0):
+        """offset mutlak konum; veri gelince (veri, yeni_offset) bloklar."""
+        with self.cond:
+            while True:
+                if offset < self.buf_start:
+                    offset = self.buf_start
+                end = self.buf_start + len(self.buf)
+                if offset < end:
+                    i = offset - self.buf_start
+                    return bytes(self.buf[i:]), end
+                if self.closed:
+                    return b"", offset
+                self.cond.wait(timeout)
+
+
+def find_ffmpeg():
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+class HlsSession:
+    """Kanal başına ffmpeg HLS dönüştürücü (tembel başlatma, boşta kapanır)."""
+
+    def __init__(self, hub, service_id, ff):
+        self.hub = hub
+        self.service_id = service_id
+        self.dir = tempfile.mkdtemp(prefix=f"genhls{service_id}_")
+        self.out_m3u8 = os.path.join(self.dir, "index.m3u8")
+        self.q = queue.Queue(maxsize=8192)
+        self.last_used = time.time()
+        self.stop_flag = threading.Event()
+        cmd = [ff, "-y", "-v", "error", "-i", "pipe:0",
+               "-c", "copy", "-f", "hls", "-hls_time", "2",
+               "-hls_list_size", "6", "-hls_flags", "delete_segments",
+               "-hls_segment_filename", os.path.join(self.dir, "seg%03d.ts"),
+               self.out_m3u8]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                     stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+        self.writer = threading.Thread(target=self._feed, daemon=True,
+                                       name=f"hls-{service_id}")
+        self.writer.start()
+
+    def _feed(self):
+        try:
+            for chunk in filtered_chunks_hub(self.hub, self.service_id, self.stop_flag):
+                self.proc.stdin.write(chunk)
+                self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError, OSError):
+            pass
+        finally:
+            try:
+                self.proc.stdin.close()
+            except Exception:
+                pass
+
+    def playlist(self):
+        self.last_used = time.time()
+        if os.path.exists(self.out_m3u8):
+            with open(self.out_m3u8, "rb") as f:
+                return f.read()
+        return None
+
+    def close(self):
+        self.stop_flag.set()
+        try:
+            self.proc.terminate()
+        except Exception:
+            pass
+
+
+def filtered_chunks_hub(hub, service_id, stop_flag):
+    offset = hub.buf_start
+    rem = bytearray()
+    while not stop_flag.is_set():
+        chunk, offset = hub.get_chunk(offset, timeout=1.0)
+        if not chunk:
+            if hub.closed:
+                break
+            continue
+        rem += chunk
+        svc = hub.parser.services.get(service_id)
+        allowed = {0, 1}
+        if svc is not None:
+            for pid in (svc.pmt_pid, svc.video_pid, svc.audio_pid):
+                if pid is not None and pid >= 0:
+                    allowed.add(pid)
+        out = bytearray()
+        while len(rem) >= 188:
+            if rem[0] != 0x47:
+                i = rem.find(b"\x47", 1)
+                if i < 0:
+                    rem.clear()
+                    break
+                del rem[:i]
+                continue
+            pid = ((rem[1] & 0x1F) << 8) | rem[2]
+            if pid in allowed:
+                out += rem[:188]
+            del rem[:188]
+        if out:
+            yield bytes(out)
+
+
+# ---------------------------------------------------------------------------
+class App:
+    def __init__(self):
+        self.hub = TsHub()
+        self.demod = None
+        self.ff = find_ffmpeg()
+        self.hls = {}  # (service_id) -> HlsSession
+        self.hls_lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.source_desc = "-"
+        self.proc_holder = []  # rtl_sdr
+
+    def hls_session(self, service_id):
+        if not self.ff:
+            return None
+        with self.hls_lock:
+            s = self.hls.get(service_id)
+            if s is not None and s.proc.poll() is not None:
+                s.close()
+                del self.hls[service_id]
+                s = None
+            if s is None:
+                s = HlsSession(self.hub, service_id, self.ff)
+                self.hls[service_id] = s
+            s.last_used = time.time()
+            return s
+
+    def reap_hls(self):
+        while not self.stop_event.is_set():
+            time.sleep(5)
+            now = time.time()
+            with self.hls_lock:
+                for sid, s in list(self.hls.items()):
+                    if now - s.last_used > 60:
+                        s.close()
+                        del self.hls[sid]
+
+
+APP = App()
+
+
+# ---------------------------------------------------------------------------
+def channel_name(svc):
+    return svc.name or f"Kanal {svc.service_id}"
+
+
+def make_handler():
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def send_body(self, code, ctype, body):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            try:
+                if path == "/" or path == "/index.html":
+                    self.index()
+                elif path == "/kanallar.json":
+                    self.channels_json()
+                elif path == "/canli.ts":
+                    self.stream_ts(None)
+                elif path.startswith("/kanal/") and path.endswith(".ts"):
+                    self.stream_ts(path[len("/kanal/"):-3])
+                elif path.startswith("/kanal/") and path.endswith(".m3u8"):
+                    self.hls_playlist(path[len("/kanal/"):-5])
+                elif path.startswith("/hls/"):
+                    self.hls_segment(path)
+                elif path == "/hls.min.js":
+                    p = os.path.join(HERE, "hls.min.js")
+                    if os.path.exists(p):
+                        self.send_body(200, "application/javascript",
+                                       open(p, "rb").read())
+                    else:
+                        self.send_body(404, "text/plain", b"yok")
+                elif path.startswith("/izle"):
+                    self.watch_page()
+                else:
+                    self.send_body(404, "text/plain", b"bulunamadi")
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        # ------------------------------------------------------------ sayfalar
+        def index(self):
+            chans = APP.hub.channels()
+            rows = ""
+            if not chans:
+                rows = ("<p>Henüz kanal yok — sinyal çözülüyor. "
+                        "Birkaç saniye bekleyin (ilk kareler senkron için).</p>")
+            for i, svc in enumerate(chans, 1):
+                nm = html.escape(channel_name(svc))
+                rows += (f'<div class="k">'
+                         f'<div class="ka">{nm}</div>'
+                         f'<div class="kl">'
+                         f'<a class="b" href="/izle?n={i}">Tarayıcıda izle</a> '
+                         f'<a class="b s" href="/kanal/{i}.ts">TS (VLC)</a>'
+                         f"</div></div>")
+            st = APP.demod.stats if APP.demod else {}
+            body = f"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<title>GEN Uydu — Canlı Alıcı</title><style>
+body{{background:#0b1220;color:#e5edf7;font-family:system-ui,sans-serif;margin:24px}}
+h1{{font-size:20px}} .k{{background:#16233a;border-radius:10px;padding:12px 16px;margin:10px 0}}
+.ka{{font-weight:700;font-size:16px}} .kl{{margin-top:8px}}
+a.b{{background:#2f7cf6;color:#fff;text-decoration:none;padding:7px 12px;border-radius:8px}}
+a.s{{background:#334155}} .durum{{color:#9fb3c8;font-size:13px;margin:14px 0}}
+</style></head><body>
+<h1>GEN Uydu — Canlı Alıcı (internetsiz)</h1>
+<div class="durum">Kaynak: {html.escape(APP.source_desc)} ·
+kare: {st.get('frames', 0)} · CFO: {st.get('cfo_hz', 0):.0f} Hz ·
+pilot: {st.get('pilots')} · LDPC hatası: {st.get('ldpc_fail', 0)} · ffmpeg: {'var' if APP.ff else 'yok'}</div>
+{rows}
+<p class="durum">TS bağlantısını VLC'de açabilirsiniz: <b>/canli.ts</b> (tümü) veya
+<b>/kanal/&lt;n&gt;.ts</b> (tek kanal).</p>
+</body></html>"""
+            self.send_body(200, "text/html; charset=utf-8", body.encode())
+
+        def watch_page(self):
+            from urllib.parse import parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            n = qs.get("n", ["1"])[0]
+            body = f"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<title>GEN Uydu — İzle</title><style>body{{background:#000;color:#fff;font-family:system-ui;margin:0}}
+video{{width:100%;height:100vh;background:#000}}</style></head><body>
+<video id="v" controls autoplay muted></video>
+<script src="/hls.min.js"></script><script>
+var v=document.getElementById('v'), url='/kanal/{html.escape(n)}.m3u8';
+if (window.Hls && Hls.isSupported()) {{ var h=new Hls(); h.loadSource(url); h.attachMedia(v); }}
+else if (v.canPlayType('application/vnd.apple.mpegurl')) {{ v.src=url; }}
+else {{ document.body.insertAdjacentHTML('beforeend','<p style="padding:16px">Bu tarayıcı HLS oynatamıyor; VLC ile /kanal/{html.escape(n)}.ts adresini açın.</p>'); }}
+</script></body></html>"""
+            self.send_body(200, "text/html; charset=utf-8", body.encode())
+
+        def channels_json(self):
+            chans = APP.hub.channels()
+            st = dict(APP.demod.stats) if APP.demod else {}
+            st.pop("ldpc_iters", None)
+            st.pop("bch_errs", None)
+            out = {"durum": st, "kaynak": APP.source_desc,
+                   "ffmpeg": bool(APP.ff),
+                   "kanallar": []}
+            for i, svc in enumerate(chans, 1):
+                d = svc.as_dict()
+                d["name"] = channel_name(svc)
+                d["sira"] = i
+                d["ts"] = f"/kanal/{i}.ts"
+                d["hls"] = f"/kanal/{i}.m3u8"
+                out["kanallar"].append(d)
+            self.send_body(200, "application/json",
+                           json.dumps(out, ensure_ascii=False).encode())
+
+        # ------------------------------------------------------------ akışlar
+        def stream_ts(self, idx_s):
+            chans = APP.hub.channels()
+            if idx_s is None:
+                sid = None
+            else:
+                try:
+                    n = int(idx_s)
+                except ValueError:
+                    self.send_body(400, "text/plain", b"gecersiz kanal")
+                    return
+                if n < 1 or n > len(chans):
+                    self.send_body(404, "text/plain", b"kanal yok (henuz cozulemedi)")
+                    return
+                sid = chans[n - 1].service_id
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if sid is None:
+                offset = APP.hub.buf_start
+                while True:
+                    chunk, offset = APP.hub.get_chunk(offset)
+                    if not chunk:
+                        if APP.hub.closed:
+                            break
+                        continue
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            else:
+                for chunk in filtered_chunks_hub(APP.hub, sid, APP.stop_event):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+
+        def hls_playlist(self, idx_s):
+            if not APP.ff:
+                self.send_body(503, "text/plain",
+                               b"ffmpeg bulunamadi; TS baglantisini kullanin")
+                return
+            chans = APP.hub.channels()
+            try:
+                n = int(idx_s)
+            except ValueError:
+                self.send_body(400, "text/plain", b"gecersiz")
+                return
+            if n < 1 or n > len(chans):
+                self.send_body(404, "text/plain", b"kanal yok")
+                return
+            sid = chans[n - 1].service_id
+            s = APP.hls_session(sid)
+            for _ in range(50):
+                pl = s.playlist()
+                if pl:
+                    txt = pl.decode("utf-8", "replace")
+                    txt = re.sub(r"(?m)^(seg\d+\.ts)$", rf"/hls/{sid}/\1", txt)
+                    self.send_body(200, "application/vnd.apple.mpegurl",
+                                   txt.encode())
+                    return
+                time.sleep(0.2)
+            self.send_body(503, "text/plain", b"HLS henuz hazir degil, tekrar deneyin")
+
+        def hls_segment(self, path):
+            # /hls/<sid>/<seg>.ts
+            parts = path.strip("/").split("/")
+            if len(parts) != 3:
+                self.send_body(404, "text/plain", b"yok")
+                return
+            try:
+                sid = int(parts[1])
+            except ValueError:
+                self.send_body(404, "text/plain", b"yok")
+                return
+            name = os.path.basename(unquote(parts[2]))
+            with APP.hls_lock:
+                s = APP.hls.get(sid)
+            if s is None:
+                self.send_body(404, "text/plain", b"oturum yok")
+                return
+            s.last_used = time.time()
+            fp = os.path.join(s.dir, name)
+            if not os.path.exists(fp):
+                self.send_body(404, "text/plain", b"yok")
+                return
+            self.send_body(200, "video/mp2t", open(fp, "rb").read())
+
+    return Handler
+
+
+# ---------------------------------------------------------------------------
+# Kaynaklar
+# ---------------------------------------------------------------------------
+def file_source(path, fmt, block_samples=262144):
+    itemsize = {"uint8": 2, "int16": 4, "float32": 8}[fmt]
+    with open(path, "rb") as f:
+        while not APP.stop_event.is_set():
+            raw = f.read(block_samples * itemsize)
+            if not raw:
+                break
+            yield convert_iq(raw, fmt)
+
+
+def convert_iq(raw, fmt):
+    if fmt == "uint8":
+        return uint8_to_iq(raw)
+    if fmt == "int16":
+        v = np.frombuffer(raw, dtype="<i2").astype(np.float64) / 32768.0
+    else:
+        v = np.frombuffer(raw, dtype="<f4").astype(np.float64)
+    if len(v) % 2:
+        v = v[:-1]
+    return v[0::2], v[1::2]
+
+
+def rtl_sdr_source(if_hz, fs, gain):
+    if shutil.which("rtl_sdr") is None:
+        raise RuntimeError(
+            "rtl_sdr bulunamadı. Kurulum: 'sudo apt install rtl-sdr' veya "
+            "RTL-SDR blog sürücü paketini kurun; ya da --dosya ile IQ dosyası verin.")
+    cmd = ["rtl_sdr", "-f", str(if_hz), "-s", str(fs)]
+    if gain is not None:
+        cmd += ["-g", str(gain)]
+    cmd += ["-"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    APP.proc_holder.append(proc)
+    try:
+        while not APP.stop_event.is_set():
+            raw = proc.stdout.read(262144)
+            if not raw:
+                break
+            yield uint8_to_iq(raw)
+    finally:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+
+
+def reader_thread(source, demod, out_file=None):
+    try:
+        for re, im in source:
+            if APP.stop_event.is_set():
+                break
+            ts = demod.feed(re, im)
+            if ts:
+                APP.hub.push(ts)
+                if out_file:
+                    out_file.write(ts)
+        ts = demod.flush()
+        if ts:
+            APP.hub.push(ts)
+            if out_file:
+                out_file.write(ts)
+    except Exception as e:
+        print(f"[alıcı] hata: {e}", file=sys.stderr)
+    finally:
+        APP.hub.close()
+        if out_file:
+            out_file.close()
+
+
+# ---------------------------------------------------------------------------
+# Tarama modu (rtl_sdr ile IF bandı)
+# ---------------------------------------------------------------------------
+def run_scan(args):
+    if shutil.which("rtl_sdr") is None:
+        print("rtl_sdr bulunamadı — önce kurun (apt install rtl-sdr).")
+        return 2
+    fs = args.fs
+    lo = args.lo_mhz * 1_000_000
+    step = int(fs * 0.9)
+    dur_samples = int(fs * 0.35)
+    win = np.hanning(8192)
+    fc = 950_000_000
+    found = []
+    print("IF bandı taranıyor (950–2150 MHz)...")
+    while fc <= 2_150_000_000:
+        with tempfile.NamedTemporaryFile(delete=True) as tf:
+            cmd = ["rtl_sdr", "-f", str(fc), "-s", str(fs),
+                   "-n", str(dur_samples)]
+            if args.gain is not None:
+                cmd += ["-g", str(args.gain)]
+            cmd += [tf.name]
+            subprocess.run(cmd, stderr=subprocess.DEVNULL, timeout=30)
+            raw = open(tf.name, "rb").read()
+        if len(raw) >= 16384:
+            re, im = uint8_to_iq(raw)
+            iq = re + 1j * im
+            # Welch PSD
+            acc = None
+            cnt = 0
+            for i in range(0, len(iq) - 8192, 8192):
+                seg = iq[i:i + 8192] * win
+                p = np.abs(np.fft.fftshift(np.fft.fft(seg))) ** 2
+                acc = p if acc is None else acc + p
+                cnt += 1
+            if cnt:
+                psd = acc / cnt
+                db = 10 * np.log10(psd + 1e-12)
+                thr = np.median(db) + 12
+                above = db > thr
+                freqs = np.fft.fftshift(np.fft.fftfreq(8192, 1.0 / fs))
+                i = 0
+                while i < len(above):
+                    if above[i]:
+                        j = i
+                        while j < len(above) and above[j]:
+                            j += 1
+                        k = i + int(np.argmax(db[i:j]))
+                        off = freqs[k]
+                        bw = (j - i) * fs / 8192
+                        if bw > 50_000:
+                            rf = lo + fc + off
+                            found.append((fc + off, rf, bw, db[k]))
+                            print(f"  taşıyıcı: IF {fc/1e6:.2f} MHz "
+                                  f"(RF {rf/1e6:.2f} MHz) BW ~{bw/1000:.0f} kHz "
+                                  f"tepe {db[k]:.0f} dB")
+                        i = j
+                    else:
+                        i += 1
+        fc += step
+    print(f"Tarama bitti: {len(found)} taşıyıcı.")
+    print("Kullanım: --rtl-sdr --if-freq <IF Hz> --sr <sembol Hz> --rate <örn 3/4>")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser(description="GEN Uydu canlı alıcı (internetsiz)")
+    ap.add_argument("--dosya", help="RTL-SDR IQ dosyası (raw)")
+    ap.add_argument("--format", default="uint8",
+                    choices=["uint8", "int16", "float32"])
+    ap.add_argument("--rtl-sdr", action="store_true",
+                    help="rtl_sdr borusundan canlı IQ")
+    ap.add_argument("--if-freq", help="IF merkez frekansı (Hz veya 1194M gibi)")
+    ap.add_argument("--fs", type=int, default=2048000)
+    ap.add_argument("--sr", type=int, default=1000000)
+    ap.add_argument("--rate", default="3/4")
+    ap.add_argument("--gain", type=int, default=None)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--sure", type=float, default=0,
+                    help="saniye sonra otomatik kapan (0=sürekli)")
+    ap.add_argument("--cikti", help="çözülen TS'i dosyaya da yaz")
+    ap.add_argument("--tarama", action="store_true", help="IF bandı taraması")
+    ap.add_argument("--lo-mhz", type=int, default=10600)
+    args = ap.parse_args()
+
+    if args.tarama:
+        return run_scan(args)
+
+    if args.rtl_sdr:
+        if not args.if_freq:
+            ap.error("--rtl-sdr için --if-freq gerekli (örn 1194M)")
+        if_hz = parse_freq(args.if_freq)
+        source = rtl_sdr_source(if_hz, args.fs, args.gain)
+        APP.source_desc = f"rtl_sdr IF={if_hz/1e6:.1f}MHz FS={args.fs} SR={args.sr} MODCOD={args.rate}"
+    elif args.dosya:
+        source = file_source(args.dosya, args.format)
+        APP.source_desc = f"dosya {args.dosya} ({args.format}) FS={args.fs} SR={args.sr} MODCOD={args.rate}"
+    else:
+        ap.error("--dosya veya --rtl-sdr gerekli (--tarama için bkz.)")
+
+    APP.demod = D.StreamDemod(args.fs, args.sr, args.rate)
+    out_file = open(args.cikti, "wb") if args.cikti else None
+    APP.stop_event = threading.Event()
+    # Not: reader_thread APP.stop_event üyesini kullanır; burada tazele:
+    t = threading.Thread(target=reader_thread, args=(source, APP.demod, out_file),
+                         daemon=True, name="demod")
+    reap = threading.Thread(target=APP.reap_hls, daemon=True, name="hls-reap")
+    reap.start()
+    t.start()
+
+    server = ThreadingHTTPServer((args.host, args.port), make_handler())
+    print(f"Canlı alıcı çalışıyor: http://{args.host}:{args.port}/")
+    print(f"Kaynak: {APP.source_desc}")
+    print("Kapatmak için Ctrl+C.")
+
+    def shutdown():
+        APP.stop_event.set()
+        for p in APP.proc_holder:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+        server.shutdown()
+
+    if args.sure > 0:
+        threading.Timer(args.sure, shutdown).start()
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        shutdown()
+    finally:
+        APP.stop_event.set()
+        t.join(timeout=5)
+        APP.hub.close()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

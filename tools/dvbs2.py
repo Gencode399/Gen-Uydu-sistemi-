@@ -840,3 +840,392 @@ def demodulate(iq, fs, sr, rate_label, max_frames=None, ldpc_iters=80,
     stats["ok"] = frames_done > 0
     stats["frames"] = frames_done
     return bytes(ts_out), stats
+
+
+# ---------------------------------------------------------------------------
+# Akış (streaming) demodülatör — canlı alıcı için durum taşıyan sürüm.
+# Blok blok IQ beslenir; zamanlama/PLL/CFO durumu korunur, TS baytları akar.
+# ---------------------------------------------------------------------------
+class StreamDemod:
+    """Durum taşıyan demodülatör: feed(re, im) -> TS baytları.
+
+    Batch demodulate() ile aynı DSP zinciri; farkı durumun bloklar arasında
+    kesintisiz taşınmasıdır: matched-filter kuyruğu, CFO faz birikimi,
+    Gardner/PLL durumu ve yarım karelerin arabelleği korunur."""
+
+    def __init__(self, fs, sr, rate_label, rootcode=0, ldpc_iters=80):
+        self.fs = fs
+        self.sr = sr
+        self.rate_label = rate_label
+        self.info = RATES[rate_label]
+        self.ldpc = get_ldpc(rate_label)
+        self.rootcode = rootcode
+        self.ldpc_iters = ldpc_iters
+        self.sps0 = fs / sr
+        self.taps = rrc_taps(0.2, int(round(fs / sr)))
+        self._delay = (len(self.taps) - 1) // 2
+        self._mf_tail = np.empty(0, dtype=complex)
+        self._in_total = 0
+        self._out_total = 0
+        self._cfo = None
+        self._cfo_phase = 0.0
+        self._pending = []
+        self._pending_len = 0
+        self._y_re = []
+        self._y_im = []
+        self._y0 = 0
+        self._started = False
+        self._pos = 0.0
+        self._freq_int = 0.0
+        self._phase = 0.0
+        self._phase_freq = 0.0
+        self._prev_re = 0.0
+        self._prev_im = 0.0
+        # Batch demodülatordaki gibi 8 sıfır sembol: zamanlama ilk sembolü
+        # atladığında ilk başlık -1 konumuna düşer; dolgu bunu bulunabilir yapar.
+        self._sym_re = [0.0] * 8
+        self._sym_im = [0.0] * 8
+        self._phi_global = None
+        self._pilots = None
+        self._fpos = 0
+        self._locked = False
+        self._ever_locked = False
+        self.stats = {"frames": 0, "ldpc_fail": 0, "bch_fail": 0, "syncs": 0,
+                      "cfo_hz": 0.0, "pilots": None, "symbols": 0,
+                      "ldpc_iters": [], "bch_errs": []}
+        self._hdrs = [plheader_symbols(self.info["modcod"], t) for t in (0, 1)]
+        self._mask = pilot_data_mask()
+        self._frame_len = {False: 90 + FRAME_BITS // 2,
+                           True: 90 + int(self._mask.size)}
+
+    # -- matched filter (kuyruk sürekliliği ile) ----------------------------
+    def _matched_filter(self, re, im, final=False):
+        x = re + 1j * im
+        if self._mf_tail.size:
+            x = np.concatenate([self._mf_tail, x])
+        m = len(x)
+        if m == 0:
+            return np.empty(0, dtype=complex)
+        d = self._delay
+        tail_used = len(self._mf_tail)
+        c = np.convolve(x, self.taps)
+        o = c[d:d + m]
+        x_abs0 = self._in_total - tail_used
+        if self._out_total == 0:
+            start = 0
+        else:
+            start = max(d, self._out_total - x_abs0)
+        end = m if final else m - d
+        emitted = o[start:end] if end > start else np.empty(0, dtype=complex)
+        keep = 2 * d
+        self._mf_tail = x[-keep:] if keep > 0 else np.empty(0, dtype=complex)
+        self._out_total += len(emitted)
+        self._in_total += len(re)
+        return emitted
+
+    # -- CFO ------------------------------------------------------------------
+    def _apply_cfo(self, y):
+        if not self._cfo:
+            return y
+        nn = np.arange(len(y))
+        rot = np.exp(1j * (self._cfo_phase - 2 * np.pi * self._cfo * nn / self.fs))
+        self._cfo_phase = (self._cfo_phase
+                           - 2 * np.pi * self._cfo * len(y) / self.fs) % (2 * np.pi)
+        return y * rot
+
+    def _push_y(self, y):
+        if len(y):
+            self._y_re.extend(y.real.tolist())
+            self._y_im.extend(y.imag.tolist())
+
+    def _start_cfo(self, force=False):
+        if self._pending_len == 0:
+            return
+        buf = np.concatenate(self._pending) if len(self._pending) > 1 else self._pending[0]
+        self._pending = []
+        self._pending_len = 0
+        self._cfo = _estimate_cfo(buf, self.fs, self.sr) if len(buf) >= 64 else 0.0
+        self.stats["cfo_hz"] = float(self._cfo)
+        self._push_y(self._apply_cfo(buf))
+
+    # -- zamanlama + PLL -------------------------------------------------------
+    def _interp_y(self, p_abs):
+        i = int(p_abs - self._y0)
+        f = (p_abs - self._y0) - i
+        n = len(self._y_re)
+        if i < 0:
+            return self._y_re[0], self._y_im[0]
+        if i >= n - 1:
+            return self._y_re[-1], self._y_im[-1]
+        g = 1.0 - f
+        return (self._y_re[i] * g + self._y_re[i + 1] * f,
+                self._y_im[i] * g + self._y_im[i + 1] * f)
+
+    def _start_timing(self):
+        # Kaba ofset: ilk 4096 sembolde güç varyansı minimumu (batch ile aynı)
+        need = int(4096 * self.sps0 + self.sps0) + 2
+        seg_re = np.array(self._y_re[:need])
+        seg_im = np.array(self._y_im[:need])
+        y = seg_re + 1j * seg_im
+        test_n = int(len(y) / self.sps0)
+        test_n = max(16, min(4096, test_n))
+        base_idx = np.arange(test_n) * self.sps0
+        best_off, best_metric = 0.0, -1e100
+        for k in range(20):
+            off = self.sps0 * k / 20.0
+            s = _interp_complex(y, base_idx + off)
+            metric = -float(np.var(np.abs(s) ** 2))
+            if metric > best_metric:
+                best_metric, best_off = metric, off
+        self._pos = self._y0 + float(best_off)
+        self._prev_re, self._prev_im = self._interp_y(self._pos)
+        self._started = True
+
+    def _emit_symbols(self, final=False):
+        if not self._started:
+            need = 4096 * self.sps0 + self.sps0
+            if len(self._y_re) < need and not final:
+                return
+            if len(self._y_re) < 64:
+                return
+            self._start_timing()
+        yr = self._y_re
+        yi = self._y_im
+        half = self.sps0 * 0.5
+        kp_t, ki_t = 0.008, 0.00005
+        kp_p, ki_p = 0.06, 0.003
+        cos = math.cos
+        sin = math.sin
+        atan2 = math.atan2
+        PI = math.pi
+        TAU = 2.0 * math.pi
+        count = 0
+        while True:
+            abs_last = self._y0 + len(yr) - 1
+            limit = abs_last if final else abs_last - 1
+            if self._pos >= limit:
+                break
+            curr_re, curr_im = self._interp_y(self._pos)
+            pm = self._pos - half
+            if pm <= self._y0:
+                mid_re, mid_im = yr[0], yi[0]
+            else:
+                mid_re, mid_im = self._interp_y(pm)
+            e_t = -(mid_re * (curr_re - self._prev_re)
+                    + mid_im * (curr_im - self._prev_im))
+            self._freq_int += ki_t * e_t
+            cph = cos(self._phase)
+            sph = sin(self._phase)
+            rot_re = curr_re * cph + curr_im * sph
+            rot_im = curr_im * cph - curr_re * sph
+            th = 4.0 * atan2(rot_im, rot_re) - PI
+            th = (th + PI) % TAU - PI
+            dphi = th * 0.25
+            self._phase_freq += ki_p * dphi
+            self._phase += self._phase_freq + kp_p * dphi
+            cph = cos(self._phase)
+            sph = sin(self._phase)
+            self._sym_re.append(curr_re * cph + curr_im * sph)
+            self._sym_im.append(curr_im * cph - curr_re * sph)
+            self._prev_re = curr_re
+            self._prev_im = curr_im
+            count += 1
+            self._pos += self.sps0 + self._freq_int + kp_t * e_t
+        self.stats["symbols"] += count
+        # tüketilen örnekleri at (konumun 4096 örnek gerisine kadar sakla)
+        cutoff = int(self._pos) - 4096
+        if cutoff > self._y0:
+            k = cutoff - self._y0
+            del self._y_re[:k]
+            del self._y_im[:k]
+            self._y0 = cutoff
+
+    # -- kare çözme -------------------------------------------------------------
+    def _decode_block(self, block, pilots):
+        dsyms = block[90:]
+        rn = symbol_rn(len(dsyms), self.rootcode)
+        ds2 = dsyms * np.exp(-1j * rn * (np.pi / 2))
+        if pilots:
+            ds2 = ds2[self._mask]
+        power = float(np.mean(np.abs(ds2) ** 2))
+        amp = math.sqrt(power)
+        a1 = amp / math.sqrt(2.0)
+        hard_i = np.where(ds2.real >= 0, a1, -a1)
+        hard_q = np.where(ds2.imag >= 0, a1, -a1)
+        resid = float(np.mean((ds2.real - hard_i) ** 2 + (ds2.imag - hard_q) ** 2))
+        sigma2 = max(resid / 2.0, 1e-9)
+        llr = np.empty(FRAME_BITS)
+        llr[0::2] = 2 * a1 * ds2.real / sigma2
+        llr[1::2] = 2 * a1 * ds2.imag / sigma2
+        dec, ok, iters = self.ldpc.decode(llr, max_iter=self.ldpc_iters)
+        self.stats["ldpc_iters"].append(int(iters))
+        if not ok:
+            return None, False
+        data_bits, nerr = bch_decode([int(x) for x in dec[:self.info["nbch"]]],
+                                     self.info["bch_t"], self.info["kbch"])
+        if data_bits is None:
+            self.stats["bch_fail"] += 1
+            return None, False
+        self.stats["bch_errs"].append(int(nerr))
+        descr = np.array(data_bits, dtype=np.int64) ^ bb_randomise(self.info["kbch"])
+        return bbframe_bits_to_ts(descr), True
+
+    def _drain_frames(self, final=False):
+        out = bytearray()
+        while True:
+            if len(self._sym_re) - self._fpos < 90:
+                break
+            syms = (np.array(self._sym_re[self._fpos:])
+                    + 1j * np.array(self._sym_im[self._fpos:]))
+
+            def search(lo, hi):
+                """[lo,hi) aralığında en iyi başlık: (konum, |corr|, corr)."""
+                seg = syms[lo:hi + 90] if hi + 90 <= len(syms) else syms[lo:]
+                bp, bm, bv = lo, -1.0, 0j
+                for h in self._hdrs:
+                    corr = np.correlate(seg, h, mode="valid")
+                    pp = int(np.argmax(np.abs(corr)))
+                    if abs(corr[pp]) > bm:
+                        bp, bm, bv = lo + pp, float(abs(corr[pp])), corr[pp]
+                return bp, bm, bv
+
+            if self._locked:
+                p, mag, cval = search(0, min(len(syms), 6000))
+                if mag < 25.0:
+                    self._locked = False
+                    continue
+            else:
+                # Edinim: >=40 yerel maksimumlar (sırayla, LDPC ile doğrulanır)
+                # + hiç kilitlenilmediyse ilk pencere argmax'ı (>=25).
+                mags = None
+                for h in self._hdrs:
+                    m = np.abs(np.correlate(syms, h, mode="valid"))
+                    mags = m if mags is None else np.maximum(mags, m)
+                left = np.concatenate(([-1.0], mags[:-1])) if len(mags) else mags
+                right = np.concatenate((mags[1:], [-1.0])) if len(mags) else mags
+                cand = np.nonzero((mags >= 40.0) & (mags >= left)
+                                  & (mags >= right))[0]
+                cand_set = set(int(x) for x in cand)
+                if not self._ever_locked and len(syms) > 90:
+                    pw, mw, _ = search(0, min(len(syms), self._frame_len[False]))
+                    if mw >= 25.0:
+                        cand_set.add(pw)
+                if not cand_set:
+                    if final and len(mags) and float(mags.max()) >= 25.0:
+                        cand_set.add(int(np.argmax(mags)))
+                    else:
+                        if len(syms) > 200000:
+                            drop = len(syms) - 89
+                            del self._sym_re[:self._fpos + drop]
+                            del self._sym_im[:self._fpos + drop]
+                            self._fpos = 0
+                        break
+                p = min(cand_set)
+                mag = float(mags[p])
+                cval = 0j
+                for h in self._hdrs:
+                    v = np.vdot(h, syms[p:p + 90])
+                    if abs(v) > abs(cval):
+                        cval = v
+
+            need_max = self._frame_len[True]
+            if not final and len(syms) - p < need_max:
+                # başlık bulundu ama kare eksik: kırpmadan bekle
+                if len(syms) > 400000:
+                    del self._sym_re[:self._fpos + p]
+                    del self._sym_im[:self._fpos + p]
+                    self._fpos = 0
+                break
+
+            theta = float(np.angle(cval))
+            cands = []
+            if self._phi_global is not None:
+                cands.append(self._phi_global)
+            if mag > 70.0:
+                cands.append(round(theta / (np.pi / 2)) * (np.pi / 2))
+            cands += [0.0, np.pi / 2, np.pi, 3 * np.pi / 2]
+            seen = set()
+            uniq = []
+            for c in cands:
+                key = round(c % (2 * np.pi), 6)
+                if key not in seen:
+                    seen.add(key)
+                    uniq.append(c)
+            modes = [self._pilots] if self._pilots is not None else [False, True]
+            block = syms[p:]
+            decoded = None
+            used = None
+            for pm in modes:
+                need = self._frame_len[pm]
+                blk = block[:need]
+                if len(blk) < need:
+                    blk = np.concatenate([blk, np.zeros(need - len(blk), dtype=complex)])
+                for rot in uniq:
+                    tsb, ok = self._decode_block(blk * np.exp(-1j * rot), pm)
+                    if ok:
+                        decoded = tsb
+                        used = (pm, rot)
+                        break
+                if decoded is not None:
+                    break
+
+            if decoded is None:
+                self.stats["ldpc_fail"] += 1
+                self._locked = False
+                self._fpos += p + 1
+                continue
+
+            pm, rot = used
+            if self._phi_global is None:
+                self._phi_global = rot % (2 * np.pi)
+            if self._pilots is None:
+                self._pilots = pm
+                self.stats["pilots"] = bool(pm)
+            self.stats["syncs"] += 1
+            self.stats["frames"] += 1
+            out += decoded
+            self._locked = True
+            self._ever_locked = True
+            # sonraki başlık bu aralıktan ~3000 sembol önce başlasın (kayma payı)
+            self._fpos += p + self._frame_len[pm] - 3000
+            if self._fpos < 0:
+                self._fpos = 0
+            if self._fpos > 60000:
+                del self._sym_re[:self._fpos]
+                del self._sym_im[:self._fpos]
+                self._fpos = 0
+        return bytes(out)
+
+    def _process(self, final=False):
+        self._emit_symbols(final=final)
+        return self._drain_frames(final=final)
+
+    # -- public API ---------------------------------------------------------------
+    def feed(self, re, im):
+        """IQ bloğu (numpy float dizileri) besle; çözülen TS baytlarını döndür."""
+        re = np.asarray(re, dtype=np.float64)
+        im = np.asarray(im, dtype=np.float64)
+        y = self._matched_filter(re, im, final=False)
+        if len(y):
+            if self._cfo is None:
+                self._pending.append(y)
+                self._pending_len += len(y)
+                if self._pending_len >= 32768:
+                    self._start_cfo()
+            else:
+                self._push_y(self._apply_cfo(y))
+        return self._process(final=False)
+
+    def flush(self):
+        """Kalan kuyruğu işle (akış sonu)."""
+        y = self._matched_filter(np.empty(0), np.empty(0), final=True)
+        if len(y):
+            if self._cfo is None:
+                self._pending.append(y)
+                self._pending_len += len(y)
+            else:
+                self._push_y(self._apply_cfo(y))
+        if self._cfo is None and self._pending_len:
+            self._start_cfo(force=True)
+        return self._process(final=True)
+
