@@ -19,10 +19,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Android SDK kur
-        uses: android-actions/setup-android@v3
-      - name: SDK paketleri (platform 34)
+      - name: Android SDK (cmdline-tools + platform 34)
         run: |
+          mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
+          curl -sL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
+          unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools-extract
+          cp -r /tmp/cmdtools-extract/cmdline-tools/. "$ANDROID_HOME/cmdline-tools/latest/"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
       - name: Gradle onbellegi
