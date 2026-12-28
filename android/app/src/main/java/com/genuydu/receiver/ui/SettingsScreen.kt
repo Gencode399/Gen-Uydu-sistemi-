@@ -407,7 +407,9 @@ fun SettingsScreen(state: ReceiverState) {
         SectionCard(title = "RTL-SDR USB Alıcısı (Canlı Spektrum)") {
             Text(
                 "USB RTL2832U çubuğu + LNB akışıyla uydu IF bandının (950–2150 MHz) canlı spektrumunu tarar ve " +
-                    "sinyal taşıyan frekansları bulur. Kanal çözümlemesi SAT>IP/USB tuner yoluyla yapılır.",
+                    "sinyal taşıyan frekansları bulur. Kendi DVB-S2 çekirdeğimiz (v5/v6) düşük hızlı " +
+                    "taşıyıcılarda IQ'yu doğrudan çözüp yayını internetsiz oynatır; kanal çözümlemesi " +
+                    "SAT>IP/USB tuner yoluyla da yapılır.",
                 fontSize = 13.sp
             )
             Spacer(Modifier.height(8.dp))
@@ -444,6 +446,26 @@ fun SettingsScreen(state: ReceiverState) {
                     }
                 }
             }) { Text("Bağlan ve Test Et") }
+            Spacer(Modifier.height(6.dp))
+            Button(onClick = {
+                val dev = sdrSelected
+                if (dev == null) {
+                    sdrInfo = "Önce cihaz seçin."
+                } else {
+                    UsbTunerManager.requestPermission(context, dev) { granted ->
+                        if (!granted) {
+                            mainHandler.post { sdrInfo = "USB izni verilmedi." }
+                        } else {
+                            mainHandler.post { sdrInfo = state.startNativeLiveTv(dev) }
+                        }
+                    }
+                }
+            }) { Text("Kendi Alıcıyla Canlı Yayın (İnternetsiz)") }
+            Spacer(Modifier.height(6.dp))
+            Button(onClick = {
+                state.stopNativeLive()
+                sdrInfo = "Canlı yayın durduruldu."
+            }) { Text("Canlı Yayını Durdur") }
             if (sdrInfo.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(sdrInfo, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

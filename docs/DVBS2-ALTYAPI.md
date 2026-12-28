@@ -1,6 +1,6 @@
 # GEN Uydu — DVB-S2 Demodülatör Altyapısı (v5)
 
-Kendi DVB-S2 (QPSK, normal frame, pilotsuz) çözücü zincirimiz. Python referans
+Kendi DVB-S2 (QPSK, normal frame, pilotlu/pilotsuz otomatik) çözücü zincirimiz. Python referans
 uygulaması `tools/dvbs2.py` (+ standart tablolar `tools/dvbs2_tables.py`),
 kanıtı `tools/test_dvbs2.py` ve uçtan uca görüntü demosu
 `tools/demo_goruntu.py`. Tablolar ve sabitler gr-dvbs2 (GPL) kaynaklarından
@@ -46,6 +46,16 @@ TS baytları                            IQ örnekleri (RTL-SDR / dosya / SAT>IP'
 8. **Ardışık kare arama:** global senkron en güçlü kareyi bulur; demodülatör
    ilk kareden itibaren her karenin PLHEADER'ını komşuluğunda arayarak ilerler
    (ppm kaymasına dayanıklı).
+9. **Pilotlu başlık:** pilot açıkken PLHEADER koduna tip biti (1) girer ve
+   kodlanmış 64 bit değişir; tek tip şablonla korelasyon ~26'ya düşer ve
+   sahte senkron çıkar. Çözüm: iki tip de denenir (en iyi korelasyon kazanır).
+10. **Pilot sembolün değeri:** eksen üzerindeki pilotlar 4. kuvvet PLL'i her
+    sembolde −45° sürükler (36 pilot = kilit kaybı, hata tam 2,0). Gerçek
+    standart pilotları QPSK köşegeninden seçer (gr-dvbs2 `m_bpsk[0][0]` π/4);
+    TX referansı da öyle üretir, RX pilotları konumdan atar.
+11. **Ölçeklenebilirlik tuzağı:** skaler interpolasyonda `np.interp` +
+    her çağrıda `arange(len)` üretmek demodülasyonu 50× yavaşlatıyordu
+    (doğrudan indeksleme + yerel float listeleriyle IQ testi 467 sn → 10 sn).
 
 ## Doğrulama sonuçları
 
@@ -56,15 +66,54 @@ TS baytları                            IQ örnekleri (RTL-SDR / dosya / SAT>IP'
   SNR 9 dB + CFO −3000 Hz + 25 ppm → üçü de bayt bayt birebir.
 - Görüntü demosu: 320×180 PNG (48.945 bayt, 9 çerçeve), SNR 10 dB,
   CFO +2000 Hz, 20 ppm → SHA-256 birebir (`samples/cozulmus-goruntu.png`).
+- Yayın demosu: gerçek H.264 MPEG-TS yayını (194.956 bayt, 33 çerçeve),
+  pilotlu + SNR 8 dB + CFO −2500 Hz + 40 ppm → TS bayt bayt birebir;
+  ffmpeg çözülen TS'ten 60 karenin tamamını oynattı
+  (`samples/cozulmus-yayin-kare.png`, `tools/demo_yayin.py`).
 
 ## Kapsam ve sınırlar
 
-- QPSK + normal frame + pilotsuz + tek akış (TS/CCM). 8PSK, kısa frame,
-  pilotlu frame ve çoklu akış (MIS) henüz yok.
+- QPSK + normal frame + tek akış (TS/CCM). Pilotlu ve pilotsuz frame'ler
+  desteklenir (alıcı modu otomatik dener ve kilitler). 8PSK, kısa frame ve
+  çoklu akış (MIS) henüz yok.
+- **Bit interleaver:** QPSK için standart permütasyon kimliktir (EN 302 307
+  Tablo 15; SatDump alıcısında da "No interleaving" olarak işaretli ve
+  gr-dvbs2 TX ile birebir aynı çift sıralaması kullanılır). Satır permütasyonu
+  yalnızca ≥8PSK modülasyonlarında uygulanır.
 - MODCOD biliniyor varsayılıyor (PLHEADER çözümü eklenebilir; kod tabloda hazır).
-- Saf Python referansı yavaş (9 çerçevelik demo ~25 dk). Gerçek zamanlı
-  kullanım için Android/Kotlin'e aktarma sıradaki adım: tablo dosyası
-  `dvbs2_tables.py`'den Kotlin dizilerine üretilebilir, zincir birebir taşınır.
+- Python referansı artık hızlıdır (doğrudan indekslemeli zamanlama döngüsü;
+  33 çerçevelik yayın demosu ~30 sn). Yine de gerçek zamanlı ürün yolu
+  Kotlin çekirdeğidir (aşağıda).
+
+## Android/Kotlin çekirdeği (v6)
+
+`android/app/src/main/java/com/genuydu/receiver/domain/dvbs2/` — Python
+referansının birebir Kotlin portu:
+
+| Dosya | İçerik |
+|---|---|
+| `Dvbs2Tables.kt` | `dvbs2_tables.py`'den otomatik üretilmiş standart tablolar (11 oran, LDPC adresleri, BCH minimal polinomları, PLHEADER sabitleri) |
+| `Gf16.kt` | GF(2¹⁶) + BCH kodlayıcı (LFSR) ve çözücü (sendrom + Berlekamp-Massey + Chien) |
+| `Ldpc.kt` | Tablo genişletme, sistematik kodlama, normalize min-sum çözme (ölçek 0,85, tavan 100 — Python ile aynı) |
+| `Dvbs2Modem.kt` | Skramblerlar, PLHEADER, BBFRAME, RRC, FFT+CFO, Gardner+PLL, çift-tipli senkron, pilotlu/pilotsuz demodülasyon; TX tarafı test içindir |
+| `Dvbs2LiveReceiver.kt` | RTL-SDR IQ yakalama döngüsü: blok blok `captureIq` → demodülasyon → TS kuyruğu + TsParser kanal keşfi |
+
+Ürün akışı (tamamı internetsiz): Ayarlar → RTL-SDR kartı → cihaz seç →
+**"Kendi Alıcıyla Canlı Yayın"** → `ReceiverState.startNativeLiveTv`
+(en düşük hızlı transponder, LNB IF hesabı, FS seçimi) →
+`Dvbs2LiveReceiver` → `PlayerController.playLiveQueue` (ExoPlayer).
+Kanal listesi çözülen TS üzerinden `TsParser` ile canlı güncellenir.
+
+Kotlin kanıtı: `Dvbs2Test.kt` (JVM birim testleri) Python'daki kanıtların
+birebir karşılığıdır — GF minimal polinomlar 12/12, BCH t=8/10/12 düzeltme,
+LDPC sendrom+temiz/gürültülü çözme, BBFRAME CRC, pilot haritası ve iki IQ
+döngüsü (temiz+CFO, pilotlu+gürültü+ppm). **Not:** Bu çekirdek sandbox'ta
+JVM olmadığı için derlenemedi; ilk cihaz doğrulaması Android Studio'da
+`./gradlew :app:testDebugUnitTest` ile yapılmalıdır.
+
+Canlı yol sınırı: RTL-SDR ~3,2 MHz anlık bant genişliğiyle yalnızca
+≤ ~1,5 Msps taşıyıcıları çözer; yüksek hızlı transponderlar için yerel
+ağdaki SAT>IP sunucusu (yine internetsiz) yoludur.
 - Fizik: tablet tek başına Ku bandı (11 GHz) DVB-S2 alamaz. Girdi her zaman
   tabak LNB IF (950–2150 MHz) + RTL-SDR IQ, SAT>IP sunucusu, USB DVB tuner
   veya IQ dosyasıdır (bkz. `docs/ANDROID-ALTYAPI.md`, `docs/TEK-KABLO-SDR.md`).
@@ -74,6 +123,7 @@ TS baytları                            IQ örnekleri (RTL-SDR / dosya / SAT>IP'
 ```bash
 pip install numpy          # demo PNG için ayrıca imageio-ffmpeg (varsa)
 python3 tools/test_dvbs2.py        # gf / bch / ldpc / iq bölümleri
-python3 tools/test_dvbs2.py iq     # yalnızca IQ döngüsü (~8 dk)
+python3 tools/test_dvbs2.py iq     # yalnızca IQ döngüsü (~10 sn)
 python3 tools/demo_goruntu.py      # görüntü IQ → PNG (SHA-256 kanıtlı)
+python3 tools/demo_yayin.py        # H.264 yayın IQ → TS → kare (SHA-256 kanıtlı)
 ```

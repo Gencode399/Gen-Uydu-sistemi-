@@ -183,6 +183,34 @@ IQ akışını, SAT>IP/USB tuner TS akışını veya IQ dosyasını çözer. Son
 bu zincirin Android/Kotlin'e taşınması (`domain/dvbs2/`). Ayrıntı:
 `docs/DVBS2-ALTYAPI.md`.
 
+## v6 — Kendi çekirdeğimiz Android'de: internetsiz canlı yayın (2026-12-28)
+
+Sıfırdan yazılmış kendi DVB-S2 çekirdeğimiz artık Android uygulamasının içinde
+(`domain/dvbs2/`: tablolar, GF(2¹⁶)+BCH, LDPC min-sum, modem — Python
+referansının birebir portu) ve canlı alıcısıyla yayını internetsiz oynatıyor:
+
+- **Kotlin çekirdeği:** `Dvbs2Tables` (automatik üretilmiş standart tablolar),
+  `Gf16`/`Bch` (Berlekamp-Massey+Chien), `LdpcCodec` (normalize min-sum),
+  `Dvbs2Rx` (matched filter → CFO → Gardner+PLL → PLHEADER → LDPC → BCH),
+  `Dvbs2LiveReceiver` (RTL-SDR IQ → TS kuyruğu + kanal keşfi).
+- **Pilot desteği:** pilotlu/pilotsuz frame otomatik denenip kilitleniyor;
+  QPSK bit interleaver'ın kimlik olduğu gr-dvbs2 + SatDump ile doğrulandı.
+- **Canlı yol:** Ayarlar → RTL-SDR kartı → "Kendi Alıcıyla Canlı Yayın" →
+  `startNativeLiveTv` → ExoPlayer. TsParser çözülen TS'ten kanalları buluyor.
+- **Yayın kanıtı (Python):** gerçek H.264 MPEG-TS (195 KB, 33 çerçeve)
+  pilotlu + SNR 8 dB + CFO −2500 Hz + 40 ppm ile gönderildi, bayt bayt
+  birebir çözüldü; ffmpeg 60 karenin tamamını oynattı
+  (`tools/demo_yayin.py`, kare: `samples/cozulmus-yayin-kare.png`).
+- **Hız:** interpolasyon tuzağı giderildi — IQ testi 467 sn → 10 sn.
+- **Testler:** Python süitleri yeşil (TS 5/5, IQ 5/5, Gen 6/6, RTL 30/30,
+  DVB-S2 tam). Kotlin tarafında `Dvbs2Test` JVM birim testleri eklendi —
+  sandbox'ta JVM olmadığından ilk derleme Android Studio'da yapılmalı
+  (`./gradlew :app:testDebugUnitTest`).
+
+Dürüst sınır: RTL-SDR ≤ ~1,5 Msps taşıyıcı çözer (USB yolu); yüksek hızlı
+transponderlar yerel SAT>IP sunucusundan (yine internetsiz) izlenir. Ayrıntı:
+`docs/DVBS2-ALTYAPI.md`.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)

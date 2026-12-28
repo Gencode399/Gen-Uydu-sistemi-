@@ -13,6 +13,8 @@ import com.genuydu.receiver.data.Channel
 import com.genuydu.receiver.data.SourceType
 import com.genuydu.receiver.usb.QueueDataSource
 import com.genuydu.receiver.usb.UsbTsStream
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * ExoPlayer yoneticisi. Kanal kaynagina gore dogru MediaSource'u secer:
@@ -98,6 +100,22 @@ class PlayerController(context: Context) {
             QueueDataSource(stream.queue, stream.finished)
         }
         val source = factory.createMediaSource(MediaItem.fromUri("usbts://live"))
+        player.setMediaSource(source)
+        player.prepare()
+        player.play()
+        hasRealMedia = true
+    }
+
+    /**
+     * Kendi DVB-S2 çekirdeğimizin ürettiği canlı TS kuyruğunu oynatır
+     * (internetsiz yol: RTL-SDR IQ -> demodülasyon -> bu kuyruk).
+     */
+    fun playLiveQueue(queue: LinkedBlockingQueue<ByteArray>, finished: AtomicBoolean) {
+        stopUsb()
+        val factory = ProgressiveMediaSource.Factory {
+            QueueDataSource(queue, finished)
+        }
+        val source = factory.createMediaSource(MediaItem.fromUri("dvbs2://live"))
         player.setMediaSource(source)
         player.prepare()
         player.play()

@@ -9,6 +9,9 @@ import com.genuydu.receiver.data.Satellite
 import com.genuydu.receiver.data.SettingsKeys
 import com.genuydu.receiver.data.Transponder
 import com.genuydu.receiver.data.UyduDb
+import android.hardware.usb.UsbDevice
+import com.genuydu.receiver.domain.dvbs2.Dvbs2LiveReceiver
+import com.genuydu.receiver.domain.dvbs2.Dvbs2Tables
 import com.genuydu.receiver.player.PlayerController
 import com.genuydu.receiver.server.GenLpServer
 import com.genuydu.receiver.server.LocalTvServer
@@ -45,6 +48,9 @@ class ReceiverState(
 
     /** USB taramasi/oynatmasi icin acik akis (Scanner ekranindan atanir). */
     var usbStream: UsbTsStream? = null
+
+    /** Kendi DVB-S2 çekirdeğimizle çalışan canlı alıcı (RTL-SDR IQ -> TS). */
+    var nativeReceiver: Dvbs2LiveReceiver? = null
 
     fun hasPin(): Boolean = db.getSetting(SettingsKeys.PIN).isNotBlank()
 
@@ -149,7 +155,46 @@ class ReceiverState(
         hasRealMedia = player.hasRealMedia
     }
 
+    /**
+     * Kendi DVB-S2 çekirdeğimizle internetsiz canlı yayın başlatır:
+     * en düşük sembol hızlı transponder seçilir (RTL-SDR bant sınırı),
+     * IQ yakalanır, demodülasyon yapılır, TS oynatıcıya verilir.
+     * @return kullanıcıya gösterilecek durum cümlesi
+     */
+    fun startNativeLiveTv(device: UsbDevice): String {
+        stopNativeLive()
+        val tp = transponders.minByOrNull { it.symbolRate }
+            ?: return "Önce bir transponder ekleyin (Transponderlar ekranı)."
+        val srHz = tp.symbolRate * 1000
+        if (srHz > 1_500_000) {
+            return "Bu transponder ${tp.symbolRate} ksym/s — RTL-SDR en fazla " +
+                "~1,5 Msps sembol oranını çözebilir. Düşük hızlı bir taşıyıcı " +
+                "ekleyin ya da SAT>IP yolunu kullanın (yerel ağ, internetsiz)."
+        }
+        val fsHz = Dvbs2LiveReceiver.sampleRateFor(srHz)
+        val ifHz = Dvbs2LiveReceiver.ifFreqHz(tp.freqMhz)
+        val rate = tp.fec.label.takeIf { Dvbs2Tables.RATES.containsKey(it) } ?: "3/4"
+        val rx = Dvbs2LiveReceiver(
+            context, device,
+            Dvbs2LiveReceiver.LiveConfig(
+                ifFreqHz = ifHz, fsHz = fsHz, srHz = srHz,
+                gainTenths = null, rateLabel = rate
+            )
+        )
+        nativeReceiver = rx
+        rx.start()
+        player.playLiveQueue(rx.queue, rx.finished)
+        hasRealMedia = player.hasRealMedia
+        return "Kendi alıcımız çalışıyor: ${tp.displayName} · IF ${ifHz / 1_000_000} MHz · MODCOD $rate"
+    }
+
+    fun stopNativeLive() {
+        nativeReceiver?.stop()
+        nativeReceiver = null
+    }
+
     fun release() {
+        stopNativeLive()
         tvServer.stop()
         genLpServer.stop()
         player.release()

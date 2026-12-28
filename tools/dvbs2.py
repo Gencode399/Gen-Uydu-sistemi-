@@ -17,6 +17,8 @@ Yalnızca normal frame + QPSK + pilotsuz mod desteklenir (v1).
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from dvbs2_tables import BCH_MINPOLYS, G7, LDPC_TAB, PH_SCRAM, PH_SYNC, RATES
@@ -380,6 +382,27 @@ def plheader_bits(modcod, typ=0):
     return np.concatenate([np.array(PH_SYNC, dtype=np.int64), b_64_8_code(code)])
 
 
+_PILOT_MASK_CACHE = None
+
+
+def pilot_data_mask():
+    """Normal frame veri bolumu pilot haritasi (True=veri, False=pilot).
+
+    EN 302 307 / gr-dvbs2 get_slots: 90 sembolluk slotlar; her 16 slotta
+    (1440 veri sembolu) bir, son slot haric, 36 pilot sembolu. Toplam
+    360 slot, 22 blok, 792 pilot sembolu."""
+    global _PILOT_MASK_CACHE
+    if _PILOT_MASK_CACHE is None:
+        mask = []
+        slots = (FRAME_BITS // 2) // 90
+        for j in range(slots):
+            mask.extend([True] * 90)
+            if (j + 1) % 16 == 0 and j < slots - 1:
+                mask.extend([False] * 36)
+        _PILOT_MASK_CACHE = np.array(mask, dtype=bool)
+    return _PILOT_MASK_CACHE
+
+
 def plheader_symbols(modcod, typ=0):
     bits = plheader_bits(modcod, typ)
     idx = np.arange(90)
@@ -452,8 +475,11 @@ def rrc_taps(beta=0.2, sps=2, span=8):
     h /= np.sqrt(np.sum(h ** 2))
     return h
 
-def tx_frame_symbols(payload_bits, rate_label, rootcode=0):
-    """kbch bit -> FECFRAME sembolleri (PLHEADER hariç veri sembolleri)."""
+def tx_frame_symbols(payload_bits, rate_label, rootcode=0, pilots=False):
+    """kbch bit -> FECFRAME sembolleri (PLHEADER hariç veri sembolleri).
+
+    pilots=True ise her 1440 veri sembolunde 36 pilot sembolu eklenir
+    (EN 302 307 yerleşimi; pilot değeri 1+0j, scrambler onlardan da geçer)."""
     info = RATES[rate_label]
     ldpc = get_ldpc(rate_label)
     scr = np.array(payload_bits, dtype=np.int64) ^ bb_randomise(len(payload_bits))
@@ -462,21 +488,28 @@ def tx_frame_symbols(payload_bits, rate_label, rootcode=0):
     pairs = cw.reshape(-1, 2)
     idx = (pairs[:, 0] << 1) | pairs[:, 1]
     syms = np.exp(1j * QPSK_ANG[idx])
+    if pilots:
+        mask = pilot_data_mask()
+        full = np.empty(int(mask.size), dtype=complex)
+        full[mask] = syms
+        full[~mask] = np.exp(1j * np.pi / 4)  # QPSK köşegeni (PLL dostu)
+        rn = symbol_rn(len(full), rootcode)
+        return full * np.exp(1j * rn * (np.pi / 2))
     rn = symbol_rn(len(syms), rootcode)
     syms = syms * np.exp(1j * rn * (np.pi / 2))
     return syms
 
 
 def tx_waveform(frames_payload_bits, rate_label, sr, fs, snr_db=None,
-                cfo_hz=0.0, beta=0.2, ppm=0.0, seed=42):
+                cfo_hz=0.0, beta=0.2, ppm=0.0, seed=42, pilots=False):
     """Çerçeve bitleri listesinden IQ örneği (float complex). ppm = saat kayması."""
     sps = int(round(fs / sr))
     assert abs(sps * sr - fs) < 1, "fs/sr tam sayı olmalı (test kolaylığı)"
     info = RATES[rate_label]
     all_syms = []
     for payload in frames_payload_bits:
-        hdr = plheader_symbols(info["modcod"])
-        data = tx_frame_symbols(payload, rate_label)
+        hdr = plheader_symbols(info["modcod"], 1 if pilots else 0)
+        data = tx_frame_symbols(payload, rate_label, pilots=pilots)
         all_syms.append(hdr)
         all_syms.append(data)
     syms = np.concatenate(all_syms)
@@ -526,6 +559,16 @@ def int16_bytes_to_iq(data):
 # RX — demodülasyon
 # --------------------------------------------------------------------------
 def _interp_complex(y, pos):
+    if np.ndim(pos) == 0:
+        p = float(pos)
+        n = len(y)
+        if p <= 0.0:
+            return complex(y[0])
+        if p >= n - 1:
+            return complex(y[n - 1])
+        i = int(p)
+        f = p - i
+        return complex(y[i] * (1.0 - f) + y[i + 1] * f)
     re = np.interp(pos, np.arange(len(y)), y.real)
     im = np.interp(pos, np.arange(len(y)), y.imag)
     return re + 1j * im
@@ -566,23 +609,55 @@ def _timing_and_pll(y, fs, sr, num_symbols):
     phase_freq = 0.0
     kp_p, ki_p = 0.06, 0.003
     out = np.empty(num_symbols, dtype=complex)
-    prev = _interp_complex(y, pos)
+    yr = y.real.tolist()
+    yi = y.imag.tolist()
+    n = len(yr)
+    half = sps0 * 0.5
+    # prev = interp(pos) (ilk curr ile aynı -> ilk Gardner hatası 0)
+    i0 = int(pos)
+    fr = pos - i0
+    prev_re = yr[i0] * (1.0 - fr) + yr[i0 + 1] * fr
+    prev_im = yi[i0] * (1.0 - fr) + yi[i0 + 1] * fr
     count = 0
-    max_pos = len(y) - 2
+    max_pos = n - 2
+    cos = math.cos
+    sin = math.sin
+    atan2 = math.atan2
+    PI = math.pi
+    TAU = 2.0 * math.pi
     while count < num_symbols and pos < max_pos:
-        curr = _interp_complex(y, pos)
-        # Gardner: mid, prev ve curr arasındaki geçiş noktasında olmalı
-        mid = _interp_complex(y, pos - sps0 * 0.5)
-        e_t = -np.real(np.conj(mid) * (curr - prev))  # işaret: deneyle doğrulandı
+        i0 = int(pos)
+        fr = pos - i0
+        curr_re = yr[i0] * (1.0 - fr) + yr[i0 + 1] * fr
+        curr_im = yi[i0] * (1.0 - fr) + yi[i0 + 1] * fr
+        pm = pos - half
+        if pm <= 0.0:
+            mid_re = yr[0]
+            mid_im = yi[0]
+        else:
+            i1 = int(pm)
+            f1 = pm - i1
+            mid_re = yr[i1] * (1.0 - f1) + yr[i1 + 1] * f1
+            mid_im = yi[i1] * (1.0 - f1) + yi[i1 + 1] * f1
+        # Gardner hatası: -Re(conj(mid) * (curr - prev)) (işaret deneyle doğrulandı)
+        e_t = -(mid_re * (curr_re - prev_re) + mid_im * (curr_im - prev_im))
         freq_int += ki_t * e_t
-        # PLL (4. kuvvet)
-        rot = curr * np.exp(-1j * phase)
-        # QPSK sembolleri 45° köşegenlerinde: s^4 açısı π'ye kilitlenir
-        dphi = np.angle(np.exp(4j * np.angle(rot) - 1j * np.pi)) / 4.0
+        # PLL (4. kuvvet): QPSK köşegenleri -> 4*ang - pi
+        cph = cos(phase)
+        sph = sin(phase)
+        rot_re = curr_re * cph + curr_im * sph
+        rot_im = curr_im * cph - curr_re * sph
+        th = 4.0 * atan2(rot_im, rot_re) - PI
+        th = (th + PI) % TAU - PI
+        dphi = th * 0.25
         phase_freq += ki_p * dphi
         phase += phase_freq + kp_p * dphi
-        out[count] = curr * np.exp(-1j * phase)
-        prev = curr
+        cph = cos(phase)
+        sph = sin(phase)
+        out[count] = complex(curr_re * cph + curr_im * sph,
+                             curr_im * cph - curr_re * sph)
+        prev_re = curr_re
+        prev_im = curr_im
         count += 1
         pos += sps0 + freq_int + kp_t * e_t
     return out[:count], {"timing_offset": float(best_off),
@@ -592,17 +667,23 @@ def _find_frame_sync(syms, rate_label):
     """PLHEADER korelasyonu: (konum, faz) döndürür. Belirtilen faz ile
     semboller exp(-1j*phi) çarpılarak hizalanır."""
     info = RATES[rate_label]
-    expected = plheader_symbols(info["modcod"])
-    corr = np.correlate(syms, expected, mode="valid")
-    mag = np.abs(corr)
-    idx = int(np.argmax(mag))
-    return idx, float(np.angle(corr[idx]))
+    # Pilotlu/pilotsuz başlık tipi (typ 1/0) ikisi de denenir; kodlanmış
+    # kısım type bitiyle değiştiği için tek tip şablon pilotlu karede zayıf kalır.
+    best_idx, best_val, best_mag = 0, 0j, -1.0
+    for typ in (0, 1):
+        expected = plheader_symbols(info["modcod"], typ)
+        corr = np.correlate(syms, expected, mode="valid")
+        mag = np.abs(corr)
+        idx = int(np.argmax(mag))
+        if mag[idx] > best_mag:
+            best_idx, best_val, best_mag = idx, corr[idx], float(mag[idx])
+    return best_idx, float(np.angle(best_val))
 
 def demodulate(iq, fs, sr, rate_label, max_frames=None, ldpc_iters=80,
                rootcode=0, debug=False):
     """
     IQ (complex) -> TS baytları. Dönüş: (ts_bytes, istatistik sözlüğü).
-    Pilotsuz normal frame, bilinen MODCOD varsayılır.
+    Normal frame, bilinen MODCOD varsayılır; pilot modu otomatik denenir.
     """
     info = RATES[rate_label]
     ldpc = get_ldpc(rate_label)
@@ -622,7 +703,8 @@ def demodulate(iq, fs, sr, rate_label, max_frames=None, ldpc_iters=80,
     syms, tstat = _timing_and_pll(y, fs, sr, total_syms)
     syms = np.concatenate([np.zeros(8, dtype=complex), syms])
     pos, phi = _find_frame_sync(syms, rate_label)
-    corr_mag = float(np.abs(np.vdot(plheader_symbols(info["modcod"]), syms[pos:pos + 90])))
+    corr_mag = max(float(np.abs(np.vdot(plheader_symbols(info["modcod"], t), syms[pos:pos + 90])))
+                   for t in (0, 1))
     stats = {"ok": False, "cfo_hz": float(cfo), "sync_pos": int(pos),
              "sync_corr": corr_mag, "sync_phi_deg": float(np.degrees(phi)), **tstat}
     if debug:
@@ -632,15 +714,38 @@ def demodulate(iq, fs, sr, rate_label, max_frames=None, ldpc_iters=80,
         return b"", stats
     syms = syms * np.exp(-1j * phi)
     frame_syms = 90 + FRAME_BITS // 2
-    expected_hdr = plheader_symbols(info["modcod"])
+    expected_hdrs = [plheader_symbols(info["modcod"], t) for t in (0, 1)]
+
+    def _best_header(seg):
+        """Verilen kesimde iki tip başlık için de en iyi (konum, |corr|)."""
+        best_p, best_m = 0, -1.0
+        for h in expected_hdrs:
+            c = np.correlate(seg, h, mode="valid")
+            pp = int(np.argmax(np.abs(c)))
+            if np.abs(c[pp]) > best_m:
+                best_p, best_m = pp, float(np.abs(c[pp]))
+        return best_p, best_m
+
+    def _hv_at(pp):
+        seg90 = syms[pp:pp + 90]
+        v0 = np.vdot(expected_hdrs[0], seg90)
+        v1 = np.vdot(expected_hdrs[1], seg90)
+        return v0 if abs(v0) >= abs(v1) else v1
+
     ts_out = bytearray()
     frames_done = 0
 
-    def _decode_one(block):
-        """90 başlık + 32400 veri sembolü -> (ts bayt, ok)"""
+    pilot_mask = pilot_data_mask()
+
+    def _decode_one(block, pilots=False):
+        """90 başlık + veri sembolleri -> (ts bayt, ok).
+
+        pilots=True ise scrambler tüm bölüme uygulanır, pilotlar atılır."""
         dsyms = block[90:]
         rn = symbol_rn(len(dsyms), rootcode)
         ds2 = dsyms * np.exp(-1j * rn * (np.pi / 2))
+        if pilots:
+            ds2 = ds2[pilot_mask]
         power = np.mean(np.abs(ds2) ** 2)
         amp = np.sqrt(power)
         hard_i = np.where(ds2.real >= 0, amp / np.sqrt(2), -amp / np.sqrt(2))
@@ -665,40 +770,52 @@ def demodulate(iq, fs, sr, rate_label, max_frames=None, ldpc_iters=80,
         descr = np.array(data_bits, dtype=np.int64) ^ bb_randomise(info["kbch"])
         return bbframe_bits_to_ts(descr), True
 
-    # Kareler: ilk PLHEADER'dan itibaren sırayla, her kare kendi fazıyla
-    seg0 = syms[:frame_syms]
-    corr0 = np.correlate(seg0, expected_hdr, mode="valid")
-    p0 = int(np.argmax(np.abs(corr0)))
-    fstart = p0 if np.abs(corr0[p0]) >= 25.0 else pos
+    # Kareler: ilk PLHEADER'dan itibaren sırayla, her kare kendi fazıyla.
+    # Pilot modu ilk karede denenir (önce pilotsuz), sonra kilitlenir.
+    frame_len = {False: 90 + FRAME_BITS // 2, True: 90 + int(pilot_mask.size)}
+    pilots_mode = None
+    seg0 = syms[:frame_len[False]]
+    p0, m0 = _best_header(seg0)
+    fstart = p0 if m0 >= 25.0 else pos
 
     while fstart + 90 <= len(syms):
-        blk = syms[fstart:fstart + frame_syms]
-        hv = np.vdot(expected_hdr, blk[:90])
+        hv = _hv_at(fstart)
         if np.abs(hv) < 20.0:
             lo = max(0, fstart - 2000)
             hi = min(len(syms) - 90, fstart + 4000)
             if hi <= lo:
                 break
             seg = syms[lo:hi + 90]
-            corr = np.correlate(seg, expected_hdr, mode="valid")
-            p2 = int(np.argmax(np.abs(corr)))
-            if np.abs(corr[p2]) < 25.0:
+            p2, m2 = _best_header(seg)
+            if m2 < 25.0:
                 stats.setdefault("sync_lost", 0)
                 stats["sync_lost"] += 1
                 break
             fstart = lo + p2
-            blk = syms[fstart:fstart + frame_syms]
-            hv = np.vdot(expected_hdr, blk[:90])
-        if len(blk) < frame_syms:
-            blk = np.concatenate([blk, np.zeros(frame_syms - len(blk), dtype=complex)])
+            hv = _hv_at(fstart)
         # Sektör düzeltmesi: yalnızca kilitli karede (|hv| büyük) ve 90° katlarına kırp.
         # İlk karedeki PLL geçiş hatası hv açısını bozuyor; global faz zaten uygulandı.
         if np.abs(hv) > 70.0:
             snap = round(float(np.angle(hv)) / (np.pi / 2)) * (np.pi / 2)
-            block = blk * np.exp(-1j * snap)
         else:
-            block = blk
-        data, ok = _decode_one(block)
+            snap = 0.0
+        attempts = [pilots_mode] if pilots_mode is not None else [False, True]
+        data = None
+        ok = False
+        for pm in attempts:
+            need = frame_len[pm]
+            blk = syms[fstart:fstart + need]
+            if len(blk) < 90 + 1000:
+                continue
+            if len(blk) < need:
+                blk = np.concatenate([blk, np.zeros(need - len(blk), dtype=complex)])
+            block = blk * np.exp(-1j * snap) if snap != 0.0 else blk
+            data, ok = _decode_one(block, pilots=pm)
+            if ok:
+                if pilots_mode is None:
+                    pilots_mode = pm
+                    stats["pilots"] = bool(pm)
+                break
         if ok:
             ts_out += data
             frames_done += 1
@@ -707,15 +824,15 @@ def demodulate(iq, fs, sr, rate_label, max_frames=None, ldpc_iters=80,
         else:
             stats.setdefault("ldpc_fail", 0)
             stats["ldpc_fail"] += 1
-        nxt = fstart + frame_syms
+        step = frame_len[pilots_mode] if pilots_mode is not None else frame_len[False]
+        nxt = fstart + step
         lo = max(0, nxt - 3000)
         hi = min(len(syms) - 90, nxt + 3000)
         if hi <= lo:
             break
         seg = syms[lo:hi + 90]
-        corr = np.correlate(seg, expected_hdr, mode="valid")
-        p2 = int(np.argmax(np.abs(corr)))
-        if np.abs(corr[p2]) < 25.0:
+        p2, m2 = _best_header(seg)
+        if m2 < 25.0:
             stats.setdefault("sync_lost", 0)
             stats["sync_lost"] += 1
             break
