@@ -336,6 +336,28 @@ APK notu: GitHub Actions'ta SDK kurulumu düzeltildi; Kotlin derleme
 adımındaki hata ayrıntıları sandbox ağından okunamadığı için bir
 sonraki adımda `::error::` açıklamalarıyla görünür yapılıp düzeltilecek.
 
+### V8.2 — Her şey tabletin içinde: FM + gömülü yayınlar + Wi-Fi keşfi
+
+- **FM Radyo sekmesi** (`ui/FmRadioScreen.kt`): kulaklık kablosu anten
+  olur; tabletin kendi FM çipi **gerçek FM yayınını** internetsiz çeker.
+  Kulaklık durumu canlı algılanır, ücretsiz güçlendirme ipuçları
+  (kabloyu aç, mono mod, parazit kaynaklarından uzak) ve üretici FM
+  uygulaması tek dokunuşla açılır. Yerel RadioManager API'si çoğu
+  cihazda kapalı olduğundan yoklama reflection ile güvenle yapılır.
+- **Gömülü dahili kanallar** (`assets/yayinlar/`, `BundledChannels`):
+  TRT 1 / ATV / Kanal D model TS'leri APK içindedir; ilk açılışta
+  uygulama alanına kopyalanıp TS_FILE kanalı olarak eklenir —
+  başka cihaz/internet olmadan tabletin içinden oynar.
+- **Wi-Fi ile SAT>IP keşfi güçlendi**: `--kesfet` artık SSDP duyurusu +
+  RTSP(554) probunu birlikte kullanır (Android tarafında da LanDiscovery
+  SSDP kullanır). Evde tuner varsa gerçek TRT 1 HD tek komutla çekilir.
+
+Dürüst sınır: Ku uydu bandı (~11 GHz) tabletin Wi-Fi/FM çiplerine
+fiziksel olarak sığmaz. Tabletin *içindeki* gerçek yayın yolu FM'dir;
+uydu TV için ya evdeki tuner (Wi-Fi üzerinden) ya da USB tuner gerekir.
+Model/eğitim yolu (`model_egit.py`, profil JSON) + gömülü kanallar ise
+tamamen tablet-içi ve internetsiz çalışır.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)

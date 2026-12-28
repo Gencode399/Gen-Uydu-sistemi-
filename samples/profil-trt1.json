@@ -1,0 +1,11 @@
+{
+ "slug": "trt1",
+ "kanal": "TRT 1",
+ "fec": "3/4",
+ "timing_mult": 2.0,
+ "phase_mult": 1.0,
+ "en_iyi_skor": 2156336,
+ "baz_skor": 2146336,
+ "kare": 21,
+ "ldpc_hata": 7
+}

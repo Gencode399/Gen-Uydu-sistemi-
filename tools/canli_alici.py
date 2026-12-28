@@ -27,6 +27,8 @@ import os
 import queue
 import re
 import shutil
+import socket
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
 import tempfile
@@ -80,6 +82,82 @@ def uint8_to_iq(raw):
 
 
 # ---------------------------------------------------------------------------
+def load_profile(slug):
+    """samples/profil-<slug>.json varsa (timing_mult, phase_mult) dondurur."""
+    if not slug:
+        return 1.0, 1.0
+    p = os.path.join(HERE, "..", "samples", f"profil-{slug}.json")
+    if os.path.exists(p):
+        try:
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+            return float(d.get("timing_mult", 1.0)), float(d.get("phase_mult", 1.0))
+        except Exception:
+            pass
+    return 1.0, 1.0
+
+
+def _local_subnet_prefix():
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.connect(("192.168.0.1", 80))
+        ip = sk.getsockname()[0]
+        sk.close()
+    except OSError:
+        ip = socket.gethostbyname(socket.gethostname())
+    return ".".join(ip.split(".")[:3]) + ".", ip
+
+
+def _probe_satip(ip):
+    try:
+        with socket.create_connection((ip, 554), timeout=0.4) as c:
+            c.sendall(b"OPTIONS rtsp://127.0.0.1/ RTSP/1.0\r\nCSeq: 1\r\n\r\n")
+            return ip if b"RTSP" in c.recv(256) else None
+    except OSError:
+        return None
+
+
+def _ssdp_probe(timeout=2.5):
+    """SSDP cok-yayini ile SAT>IP duyurularini dinler (Wi-Fi LAN)."""
+    found = []
+    msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+           "MAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n").encode()
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sk.settimeout(0.5)
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sk.sendto(msg, ("239.255.255.250", 1900))
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                data, addr = sk.recvfrom(65536)
+            except socket.timeout:
+                continue
+            txt = data.decode("utf-8", "ignore").lower()
+            if "satip" in txt or "sat>ip" in txt or "minisatip" in txt:
+                if addr[0] not in found:
+                    found.append(addr[0])
+        sk.close()
+    except OSError:
+        pass
+    return found
+
+
+def discover_satip(workers=48):
+    """Yerel /24 agda SAT>IP sunucularini bulur: SSDP duyurusu + RTSP(554) probu."""
+    prefix, mine = _local_subnet_prefix()
+    ips = [f"{prefix}{i}" for i in range(1, 255) if f"{prefix}{i}" != mine]
+    found = []
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for r in ex.map(_probe_satip, ips):
+            if r:
+                found.append(r)
+    for ip in _ssdp_probe():
+        if ip not in found:
+            found.append(ip)
+    return found, mine
+
+
 class TsHub:
     """Çözülmüş TS için halka tampon + kanal ayrıştırıcı + bekleyen istemciler."""
 
@@ -815,6 +893,11 @@ def main():
                     help="tum kanallari dogrudan TS ile canli cek (internetsiz)")
     ap.add_argument("--tum-kanallar-iq", action="store_true",
                     help="tum kanallari IQ DVB-S2 demodulasyonu ile canli cek")
+    ap.add_argument("--kesfet", action="store_true",
+                    help="yerel agda SAT>IP sunucularini kesfet")
+    ap.add_argument("--satip-kesif", action="store_true",
+                    help="SAT>IP'yi kesfedip kanali dogrudan canli cek")
+    ap.add_argument("--profil", help="egitilmis demod profil slug'i (samples/profil-<slug>.json)")
     ap.add_argument("--ts", help="Dogrudan TS dosyasi (uydu/DVB-S2 yok)")
     ap.add_argument("--ts-hiz", type=float, default=1.0,
                     help="TS pacing hizi (1=gercek zaman, 0=pacing yok)")
@@ -830,6 +913,30 @@ def main():
         KM.print_list()
         print("\nIQ modeli:  --kanal <slug>   Dogrudan TS: --ts samples/<slug>-model.ts --ts-dongu")
         return 0
+
+    if args.kesfet and not args.satip_kesif:
+        found, mine = discover_satip()
+        print(f"Yerel IP: {mine}")
+        if found:
+            print("SAT>IP sunuculari:", ", ".join(found))
+            print("Cekmek icin: --satip-host " + found[0])
+        else:
+            print("SAT>IP sunucusu bulunamadi (ev aginda minisatip vb. calisiyor mu kontrol edin).")
+        return 0
+
+    if args.satip_kesif:
+        found, mine = discover_satip()
+        if not found:
+            print("SAT>IP sunucusu bulunamadi; --satip-host <ip> ile dogrudan deneyin.")
+            return 2
+        ch = KM.by_slug(args.kanal or "trt1")
+        args.satip_host = found[0]
+        args.satip_freq = ch["freq"]
+        args.satip_pol = ch["pol"].lower()
+        args.satip_sr = ch["sr"]
+        args.satip_fec = ch["fec"].replace("/", "")
+        print(f"SAT>IP bulundu: {found[0]} -> {ch['ad']} "
+              f"{args.satip_freq}{args.satip_pol.upper()}{args.satip_sr} FEC{args.satip_fec} canli cekiliyor")
 
     satip_url_str = None
     ts_direct = None
@@ -881,7 +988,9 @@ def main():
                                       args=(KM.ts_path(ch), None, 1.0, True, hub),
                                       daemon=True, name=f"ts-{ch['slug']}")
             else:
-                dm = D.StreamDemod(KM.MODEL_FS, KM.MODEL_SR, ch["fec"])
+                _tm, _pm = load_profile(ch["slug"])
+                dm = D.StreamDemod(KM.MODEL_FS, KM.MODEL_SR, ch["fec"],
+                                   timing_mult=_tm, phase_mult=_pm)
                 APP.demods[ch["slug"]] = dm
                 th = threading.Thread(target=reader_thread,
                                       args=(file_source(KM.raw_path(ch), "uint8"), dm, None, hub),
@@ -898,7 +1007,9 @@ def main():
                                    args.ts_dongu),
                              daemon=True, name="tsfile")
     else:
-        APP.demod = D.StreamDemod(args.fs, args.sr, args.rate)
+        _tm, _pm = load_profile(args.profil or args.kanal) if (args.profil or args.kanal) else (1.0, 1.0)
+        APP.demod = D.StreamDemod(args.fs, args.sr, args.rate,
+                                  timing_mult=_tm, phase_mult=_pm)
         t = threading.Thread(target=reader_thread,
                              args=(source, APP.demod, out_file),
                              daemon=True, name="demod")

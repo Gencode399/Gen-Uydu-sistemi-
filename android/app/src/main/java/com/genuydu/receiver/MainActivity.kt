@@ -43,9 +43,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.genuydu.receiver.data.BundledChannels
 import com.genuydu.receiver.data.UyduDb
 import com.genuydu.receiver.ui.ChannelsScreen
 import com.genuydu.receiver.ui.FormFactor
+import com.genuydu.receiver.ui.FmRadioScreen
 import com.genuydu.receiver.ui.GenUyduTheme
 import com.genuydu.receiver.ui.LiveTvScreen
 import com.genuydu.receiver.ui.ReceiverState
@@ -67,6 +69,7 @@ private enum class Tab(val label: String) {
     CHANNELS("Kanallar"),
     SCAN("Tarama"),
     FREQUENCIES("Frekanslar"),
+    RADIO("Radyo"),
     SETTINGS("Ayarlar")
 }
 
@@ -75,6 +78,7 @@ private fun tabIcon(t: Tab): ImageVector = when (t) {
     Tab.CHANNELS -> Icons.Filled.List
     Tab.SCAN -> Icons.Filled.Search
     Tab.FREQUENCIES -> Icons.Filled.Build
+    Tab.RADIO -> Icons.Filled.Radio
     Tab.SETTINGS -> Icons.Filled.Settings
 }
 
@@ -125,6 +129,8 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     // İlk açılışta hazır uydu/frekans/kanal listesini yükle (internetsiz).
                     db.seedIfEmpty()
+                    // APK icine gomulu dahili yayinlari (assets/yayinlar) kanallara ekle.
+                    runCatching { BundledChannels.ensure(context, db) }
                     state.refresh()
                 }
                 DisposableEffect(Unit) {
@@ -185,6 +191,7 @@ class MainActivity : ComponentActivity() {
                                 Tab.CHANNELS -> ChannelsScreen(state) { tab = Tab.LIVE }
                                 Tab.SCAN -> ScanScreen(state)
                                 Tab.FREQUENCIES -> TranspondersScreen(state)
+                                Tab.RADIO -> FmRadioScreen()
                                 Tab.SETTINGS -> SettingsScreen(state)
                             }
                         }

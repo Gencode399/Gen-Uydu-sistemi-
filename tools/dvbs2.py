@@ -853,7 +853,8 @@ class StreamDemod:
     kesintisiz taşınmasıdır: matched-filter kuyruğu, CFO faz birikimi,
     Gardner/PLL durumu ve yarım karelerin arabelleği korunur."""
 
-    def __init__(self, fs, sr, rate_label, rootcode=0, ldpc_iters=80):
+    def __init__(self, fs, sr, rate_label, rootcode=0, ldpc_iters=80,
+                 timing_mult=1.0, phase_mult=1.0):
         self.fs = fs
         self.sr = sr
         self.rate_label = rate_label
@@ -861,6 +862,8 @@ class StreamDemod:
         self.ldpc = get_ldpc(rate_label)
         self.rootcode = rootcode
         self.ldpc_iters = ldpc_iters
+        self._timing_mult = timing_mult
+        self._phase_mult = phase_mult
         self.sps0 = fs / sr
         self.taps = rrc_taps(0.2, int(round(fs / sr)))
         self._delay = (len(self.taps) - 1) // 2
@@ -992,8 +995,8 @@ class StreamDemod:
         yr = self._y_re
         yi = self._y_im
         half = self.sps0 * 0.5
-        kp_t, ki_t = 0.008, 0.00005
-        kp_p, ki_p = 0.06, 0.003
+        kp_t, ki_t = 0.008 * self._timing_mult, 0.00005 * self._timing_mult
+        kp_p, ki_p = 0.06 * self._phase_mult, 0.003 * self._phase_mult
         cos = math.cos
         sin = math.sin
         atan2 = math.atan2
