@@ -42,6 +42,15 @@ from tsparser import TsParser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# TRT 1 HD hazır profili: 11794V30000 3/4 (IF 1194 MHz @ LO 10600)
+TRT1_MODEL_RAW = os.path.join(HERE, "..", "samples", "trt1-model.raw")
+
+
+def satip_url(host, freq=11794, pol="v", sr=30000, fec="34", port=554):
+    """EN50585 SAT>IP adresi; varsayılan TRT 1 HD (11794V30000 3/4)."""
+    return (f"rtsp://{host}:{port}/?src=1&freq={freq}&pol={pol}"
+            f"&ro=0.35&msys=dvbs2&sr={sr}&fec={fec}")
+
 
 # ---------------------------------------------------------------------------
 def parse_freq(s):
@@ -512,6 +521,39 @@ def rtl_sdr_source(if_hz, fs, gain):
             pass
 
 
+def satip_thread(url, out_file=None):
+    """SAT>IP sunucusundan gelen TS'i (ffmpeg ile) hub'a basar."""
+    ff = find_ffmpeg()
+    if not ff:
+        print("[satip] ffmpeg bulunamadi", file=sys.stderr)
+        APP.hub.close()
+        return
+    cmd = [ff, "-v", "error", "-rtsp_transport", "tcp", "-i", url,
+           "-c", "copy", "-f", "mpegts", "pipe:1"]
+    print("[satip] baglaniliyor:", url)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    APP.proc_holder.append(proc)
+    try:
+        while not APP.stop_event.is_set():
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            APP.hub.push(chunk)
+            if out_file:
+                out_file.write(chunk)
+    except Exception as e:
+        print(f"[satip] hata: {e}", file=sys.stderr)
+    finally:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        APP.hub.close()
+        if out_file:
+            out_file.close()
+
+
 def reader_thread(source, demod, out_file=None):
     try:
         for re, im in source:
@@ -619,13 +661,33 @@ def main():
                     help="saniye sonra otomatik kapan (0=sürekli)")
     ap.add_argument("--cikti", help="çözülen TS'i dosyaya da yaz")
     ap.add_argument("--tarama", action="store_true", help="IF bandı taraması")
+    ap.add_argument("--trt1-model", action="store_true",
+                    help="TRT 1 modeli: samples/trt1-model.raw (FS2M SR1M 3/4)")
+    ap.add_argument("--satip-host", help="SAT>IP sunucu IP (örn 192.168.1.50)")
+    ap.add_argument("--satip-freq", type=int, default=11794)
+    ap.add_argument("--satip-pol", default="v")
+    ap.add_argument("--satip-sr", type=int, default=30000)
+    ap.add_argument("--satip-fec", default="34")
     ap.add_argument("--lo-mhz", type=int, default=10600)
     args = ap.parse_args()
 
     if args.tarama:
         return run_scan(args)
 
-    if args.rtl_sdr:
+    satip_url_str = None
+    if args.satip_host:
+        satip_url_str = satip_url(args.satip_host, args.satip_freq,
+                                  args.satip_pol, args.satip_sr,
+                                  args.satip_fec)
+        APP.source_desc = (f"SAT>IP {args.satip_host} "
+                           f"{args.satip_freq}{args.satip_pol.upper()} "
+                           f"SR{args.satip_sr} FEC{args.satip_fec}")
+    elif args.trt1_model:
+        args.fs, args.sr, args.rate = 2000000, 1000000, "3/4"
+        source = file_source(TRT1_MODEL_RAW, "uint8")
+        APP.source_desc = (f"TRT 1 ozel modeli (11794V, IF 1194MHz olcekli) "
+                           f"FS={args.fs} SR={args.sr} MODCOD={args.rate}")
+    elif args.rtl_sdr:
         if not args.if_freq:
             ap.error("--rtl-sdr için --if-freq gerekli (örn 1194M)")
         if_hz = parse_freq(args.if_freq)
@@ -635,14 +697,19 @@ def main():
         source = file_source(args.dosya, args.format)
         APP.source_desc = f"dosya {args.dosya} ({args.format}) FS={args.fs} SR={args.sr} MODCOD={args.rate}"
     else:
-        ap.error("--dosya veya --rtl-sdr gerekli (--tarama için bkz.)")
+        ap.error("--dosya, --rtl-sdr, --trt1-model veya --satip-host gerekli")
 
-    APP.demod = D.StreamDemod(args.fs, args.sr, args.rate)
     out_file = open(args.cikti, "wb") if args.cikti else None
     APP.stop_event = threading.Event()
-    # Not: reader_thread APP.stop_event üyesini kullanır; burada tazele:
-    t = threading.Thread(target=reader_thread, args=(source, APP.demod, out_file),
-                         daemon=True, name="demod")
+    if satip_url_str is not None:
+        t = threading.Thread(target=satip_thread,
+                             args=(satip_url_str, out_file),
+                             daemon=True, name="satip")
+    else:
+        APP.demod = D.StreamDemod(args.fs, args.sr, args.rate)
+        t = threading.Thread(target=reader_thread,
+                             args=(source, APP.demod, out_file),
+                             daemon=True, name="demod")
     reap = threading.Thread(target=APP.reap_hls, daemon=True, name="hls-reap")
     reap.start()
     t.start()

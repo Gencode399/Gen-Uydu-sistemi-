@@ -16,3 +16,4 @@ captures/
 
 # Uretilmis model IQ (tools/model_yayin.py ile yeniden uretilir)
 samples/model-yayin.raw
+samples/trt1-model.raw

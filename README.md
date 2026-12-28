@@ -247,6 +247,22 @@ transponderlar yerel SAT>IP sunucusundan (yine internetsiz) izlenir. Ayrıntı:
   (`/izle?n=1`) kanal listesini otomatik yeniler, video `playsinline`
   ile mobilde de oynar.
 
+### V7.2 — TRT 1 özel modeli + gerçek TRT 1 (SAT>IP) yolu
+
+- **`tools/trt1_model.py`** TRT 1'e özel model üretir: gerçek profil
+  **11794V30000, FEC 3/4, pilotlu** (LO 10600 → IF 1194 MHz). İçerik:
+  hareketli test deseni + köşede **TRT 1** logosu + alt banttaki
+  "GEN UYDU MODEL YAYIN" yazısı; SDT kanal adı **TRT 1 / TRT**.
+  Dürüst ölçek notu: gerçek 30 Msps RTL-SDR'a (~3,2 MHz) sığmaz; model
+  aynı MODCOD'u 1 Msps ile üretir (`samples/trt1-model.ts`,
+  `samples/trt1-kare.png` zincirden çıkarılmış kare kanıtı).
+- **Tek komutla oynat:** `python3 tools/canli_alici.py --trt1-model`
+- **Gerçek TRT 1 HD** (ev ağında SAT>IP/minisatip sunucusu varsa,
+  yine internetsiz): `python3 tools/canli_alici.py --satip-host <ip>`
+  varsayılanı 11794V30000 3/4 TRT 1 HD taşıyıcısına bağlanır; TS
+  doğrudan hub'a akar, aynı `/kanal/<n>.ts` ve HLS servisleri çalışır.
+  Anten/LNB tarafı: dikey polarizasyon (13V + 22 kHz, LO 10600).
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)
