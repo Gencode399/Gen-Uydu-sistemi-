@@ -270,9 +270,8 @@ class TsParser {
         }
     }
 
-    companion object {
-        /** DVB metin kodlamasi: 0x05=UTF-8 uzunluklu, 0x10=UCS-2 uzunluklu, digerleri latin-1. */
-        fun dvbString(data: ByteArray): String {
+    /** DVB metin kodlamasi: 0x05=UTF-8 uzunluklu, 0x10=UCS-2 uzunluklu, digerleri latin-1. */
+    private fun dvbString(data: ByteArray): String {
             if (data.isEmpty()) return ""
             val b0 = data[0].toInt() and 0xFF
             return when {
@@ -289,5 +288,4 @@ class TsParser {
                 else -> String(data, Charsets.ISO_8859_1).trim { it <= ' ' }
             }
         }
-    }
 }

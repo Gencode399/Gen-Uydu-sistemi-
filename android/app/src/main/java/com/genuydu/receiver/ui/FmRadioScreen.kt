@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -64,7 +66,7 @@ private fun probeNativeFm(context: Context): String {
             .getOrDefault(1)
         val method = rm.javaClass.getMethod("listGoodRadioTuners")
         val tuners = method.invoke(rm) as? List<*>
-            ?: return "FM modulatoru okunamadi."
+            ?: return "FM modulu okunamadi."
         if (tuners.isEmpty()) {
             "FM tuner modulu yok."
         } else {
@@ -88,6 +90,101 @@ private fun probeNativeFm(context: Context): String {
 }
 
 /**
+ * Dahili FM tarama denemesi (tamamen reflection; derleme riski yok).
+ * Cihaz RadioManager'i acik tutuyorsa 87.5–108 MHz bandini adim adim
+ * gezip RDS PI bulunan aday frekanslari listeler. Kapaliyse kisa net
+ * mesaj doner ve arayuz uretici FM uygulamasina yonlendirir.
+ */
+private fun reflectiveFmScan(
+    context: Context,
+    onProgress: (String) -> Unit,
+    onDone: (List<Pair<Int, String>>, String) -> Unit
+) {
+    Thread {
+        val results = mutableListOf<Pair<Int, String>>()
+        var note = ""
+        try {
+            val rm = context.getSystemService("radio")
+                ?: throw IllegalStateException("RadioManager yok")
+            val rmClass = Class.forName("android.hardware.radio.RadioManager")
+            val bandFm = rmClass.getField("BAND_FM").getInt(null)
+            val tuners = rm.javaClass.getMethod("listGoodRadioTuners").invoke(rm) as? List<*>
+                ?: throw IllegalStateException("modul listesi yok")
+            val module = tuners.firstOrNull { t ->
+                runCatching {
+                    t!!.javaClass
+                        .getMethod("isBandSupported", Int::class.javaPrimitiveType)
+                        .invoke(t, bandFm) == true
+                }.getOrDefault(false)
+            } ?: throw IllegalStateException("FM modulu yok")
+            val moduleId = module.javaClass.getMethod("getId").invoke(module) as Int
+
+            val configClass = Class.forName("android.hardware.radio.RadioConfig")
+            val builderClass = Class.forName("android.hardware.radio.RadioConfig\$Builder")
+            var builder: Any = builderClass
+                .getConstructor(Int::class.javaPrimitiveType)
+                .newInstance(bandFm)
+            fun setInt(name: String, value: Int) {
+                builder = builder.javaClass
+                    .getMethod(name, Int::class.javaPrimitiveType)
+                    .invoke(builder, value)
+            }
+            setInt("setFrequencyStart", 87_500_000)
+            setInt("setFrequencyStop", 108_000_000)
+            setInt("setFrequencySpacing", 100_000)
+            val config = builder.javaClass.getMethod("build").invoke(builder)
+
+            val callbackClass =
+                Class.forName("android.hardware.radio.RadioManager\$TunerCallback")
+            val openTuner = rm.javaClass.getMethod(
+                "openTuner",
+                Int::class.javaPrimitiveType,
+                configClass,
+                Boolean::class.javaPrimitiveType,
+                callbackClass,
+                Handler::class.java
+            )
+            val tuner = openTuner.invoke(rm, moduleId, config, true, null, null)
+                ?: throw IllegalStateException("tuner acilamadi (yetki sinirli olabilir)")
+            try {
+                var freq = 87_500_000
+                while (freq <= 108_000_000) {
+                    onProgress("Taraniyor: %.1f MHz".format(freq / 1_000_000.0))
+                    val ok = runCatching {
+                        tuner.javaClass
+                            .getMethod(
+                                "setFrequency",
+                                Int::class.javaPrimitiveType,
+                                configClass
+                            )
+                            .invoke(tuner, freq, config) == true
+                    }.getOrDefault(false)
+                    if (ok) {
+                        Thread.sleep(140)
+                        val pi = runCatching {
+                            val md = tuner.javaClass.getMethod("getMetadata")
+                                .invoke(tuner)
+                            md!!.javaClass
+                                .getMethod("getString", String::class.java)
+                                .invoke(md, "rds_pi") as? String
+                        }.getOrNull()
+                        results.add(freq to (pi ?: ""))
+                    }
+                    freq += 100_000
+                }
+                note = "${results.size} aday frekans bulundu. Calmak icin uretici FM uygulamasini kullanin."
+            } finally {
+                runCatching { tuner.javaClass.getMethod("close").invoke(tuner) }
+            }
+        } catch (e: Exception) {
+            note = "Dahili tarama calismadi (${e.javaClass.simpleName}). " +
+                "Bu cihazda yerel FM API kapali; uretici FM uygulamasini kullanin."
+        }
+        onDone(results, note)
+    }.start()
+}
+
+/**
  * Radyo sekmesi: kulaklik kablo anteni ile gercek FM yayini.
  * Sinyal guclendirme ipuclari + uretici FM uygulamasi baslatma + durum.
  *
@@ -102,6 +199,10 @@ fun FmRadioScreen() {
     var headset by remember { mutableStateOf(isHeadsetPlugged(context)) }
     var status by remember { mutableStateOf(FmRadioHelper.describe(context)) }
     var nativeInfo by remember { mutableStateOf<String?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanInfo by remember { mutableStateOf<String?>(null) }
+    var stations by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     DisposableEffect(Unit) {
         val receiver = object : BroadcastReceiver() {
@@ -173,7 +274,7 @@ fun FmRadioScreen() {
         }
         Spacer(Modifier.height(14.dp))
 
-        // Cihaz durumu
+        // Cihaz durumu + üretici FM uygulaması
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -205,6 +306,72 @@ fun FmRadioScreen() {
                 Spacer(Modifier.width(10.dp))
                 Button(onClick = { nativeInfo = probeNativeFm(context) }) {
                     Text("Dahili FM Denetimi")
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+
+        // Dahili FM tarama (cihaz desteklerse)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+                .padding(16.dp)
+        ) {
+            Text("Dahili FM tarama", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Cihaz yerel FM API'sini açıyorsa 87.5–108 MHz bandını tarar ve " +
+                    "RDS kimliği bulunan aday istasyonları listeler. Kapalıysa net mesaj verir.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(
+                enabled = !scanning,
+                onClick = {
+                    scanning = true
+                    stations = emptyList()
+                    scanInfo = "Tarama başlıyor…"
+                    reflectiveFmScan(
+                        context,
+                        onProgress = { msg -> mainHandler.post { scanInfo = msg } },
+                        onDone = { list, note ->
+                            mainHandler.post {
+                                stations = list
+                                scanInfo = note
+                                scanning = false
+                            }
+                        }
+                    )
+                }
+            ) {
+                Text(if (scanning) "Taranıyor…" else "Taramayı Başlat")
+            }
+            scanInfo?.let { info ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    info,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.secondary,
+                    lineHeight = 19.sp
+                )
+            }
+            stations.forEach { (freqHz, pi) ->
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "%.1f MHz".format(freqHz / 1_000_000.0),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (pi.isNotBlank()) "RDS: $pi" else "sinyal var",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -250,7 +417,7 @@ fun FmRadioScreen() {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                androidx.compose.material.icons.Icons.Filled.PlayArrow,
+                Icons.Filled.PlayArrow,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.height(16.dp)

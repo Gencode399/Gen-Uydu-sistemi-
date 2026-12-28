@@ -5,7 +5,7 @@ import android.net.Uri
 import java.io.File
 
 /**
- * APK icine gomulu dahili yayinlar (assets/yayinlar/*.ts).
+ * APK icine gomulu dahili yayinlar (assets/yayinlar altindaki TS dosyalari).
  *
  * "Her sey tabletin icinde": baska cihaz ya da internet olmadan calisan
  * ornek (model) kanallar. Dosyalar uygulama ozel alanina kopyalanir ve

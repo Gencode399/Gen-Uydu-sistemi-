@@ -78,7 +78,7 @@ private fun tabIcon(t: Tab): ImageVector = when (t) {
     Tab.CHANNELS -> Icons.Filled.List
     Tab.SCAN -> Icons.Filled.Search
     Tab.FREQUENCIES -> Icons.Filled.Build
-    Tab.RADIO -> Icons.Filled.Radio
+    Tab.RADIO -> Icons.Filled.PlayArrow
     Tab.SETTINGS -> Icons.Filled.Settings
 }
 

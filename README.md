@@ -358,6 +358,32 @@ uydu TV için ya evdeki tuner (Wi-Fi üzerinden) ya da USB tuner gerekir.
 Model/eğitim yolu (`model_egit.py`, profil JSON) + gömülü kanallar ise
 tamamen tablet-içi ve internetsiz çalışır.
 
+### V8.3 — Dogrudan gercek alim zinciri (demo degil, cihaza bagli)
+
+```bash
+# 1) USB DVB-S2 tuner takiliysa (PC'de aygit dugumu / FIFO):
+python3 tools/canli_alici.py --cihaz-ts /dev/dvb/adapter0/demux0 --port 8080
+# 2) Genis bantli SDR ile dogrudan IF cekme (kanal profili otomatik):
+python3 tools/canli_alici.py --gercek trt1 --fs 37500000 --zorla
+# 3) Evde SAT>IP varsa kesfedip cek:
+python3 tools/canli_alici.py --satip-kesif --kanal trt1
+```
+
+- `--cihaz-ts`: tuner aygitini/pipe'i oldugu gibi hub'a besler
+  (FIFO seek hatasi bulunup duzeltildi; pacing yok, gercek zamanli).
+  Uçtan uca FIFO testiyle dogrulandi (kanal + HLS + cikti dosyasi).
+- `--gercek <slug>`: kanal icin LNB IF'ini hesaplar (11794V -> IF
+  1194 MHz, LO 10600), gerekiyor hızı denetler. Dürüst koruma:
+  TRT 1 HD (30 Msps) icin >= 37.5 MS/s gerekir; RTL-SDR (~3.2 MS/s)
+  tek basina tam tasiyiciyi ALAMAZ — bu mod genis bant SDR ister.
+  USB DVB-S2 tuner TS'i hazir verdigi icin en pratik dogrudan yoldur.
+- Tablet tarafinda gercek yol FM'dir (V8.2); dahili FM tarama
+  (reflection, guvenli) eklendi.
+
+Donanim matrisi (dürüst): TRT 1 HD dogrudan cekim =
+USB DVB-S2 tuner (onerilen) VEYA >=37.5 MS/s SDR + canak/LNB.
+RTL-SDR yalnizca dusuk SR'li tasiyicilarda dogrudan alim yapabilir.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)

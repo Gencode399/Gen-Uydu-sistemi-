@@ -158,6 +158,12 @@ def discover_satip(workers=48):
     return found, mine
 
 
+def l_band(freq_mhz, pol):
+    """Universal LNB: >=11700 MHz yuksek bant LO 10600 (22kHz), alti LO 9750."""
+    lo = 10600 if freq_mhz >= 11700 else 9750
+    return lo, freq_mhz - lo
+
+
 class TsHub:
     """Çözülmüş TS için halka tampon + kanal ayrıştırıcı + bekleyen istemciler."""
 
@@ -720,12 +726,17 @@ def _pcrs_in(data):
 
 
 def ts_duration(path):
-    """TS suresi tahmini (ilk/son PCR farki, saniye)."""
-    size = os.path.getsize(path)
-    with open(path, "rb") as f:
-        first = _pcrs_in(f.read(188 * 256))
-        f.seek(max(0, size - 188 * 256))
-        last = _pcrs_in(f.read(188 * 256))
+    """TS suresi tahmini (ilk/son PCR farki, saniye). FIFO/cihazda None."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            first = _pcrs_in(f.read(188 * 256))
+            f.seek(max(0, size - 188 * 256))
+            last = _pcrs_in(f.read(188 * 256))
+    except Exception:
+        return None
     if first and last:
         d = (last[-1] - first[0]) / 90000.0
         if d > 0:
@@ -739,7 +750,7 @@ def ts_file_thread(path, out_file=None, speed=1.0, loop=False, hub=None):
 
     speed=1: gerçek zamanlı hıza pacing; speed=0: pacing yok (tam hız);
     loop=True: dosya bitince başa dön."""
-    dur = ts_duration(path)
+    dur = ts_duration(path) if speed > 0 else None
     size = os.path.getsize(path)
     bps = (size / dur) if dur else 65536.0
     if speed > 0:
@@ -898,6 +909,12 @@ def main():
     ap.add_argument("--satip-kesif", action="store_true",
                     help="SAT>IP'yi kesfedip kanali dogrudan canli cek")
     ap.add_argument("--profil", help="egitilmis demod profil slug'i (samples/profil-<slug>.json)")
+    ap.add_argument("--gercek", metavar="SLUG",
+                    help="gercek yayin: kanalin IF'ine RTL-SDR ile dogrudan cek (orn trt1)")
+    ap.add_argument("--cihaz-ts", metavar="YOL",
+                    help="USB tuner cihazi/pipe TS girisi (orn /dev/dvb/... veya FIFO)")
+    ap.add_argument("--zorla", action="store_true",
+                    help="bant genisligi uyari/guard'ini atla (genis bant SDR)")
     ap.add_argument("--ts", help="Dogrudan TS dosyasi (uydu/DVB-S2 yok)")
     ap.add_argument("--ts-hiz", type=float, default=1.0,
                     help="TS pacing hizi (1=gercek zaman, 0=pacing yok)")
@@ -940,7 +957,30 @@ def main():
 
     satip_url_str = None
     ts_direct = None
-    if args.tum_kanallar_ts or args.tum_kanallar_iq:
+    device_ts = None
+    if args.gercek:
+        ch = KM.by_slug(args.gercek)
+        if ch is None:
+            ap.error(f"bilinmeyen kanal '{args.gercek}' (bkz: --kanallar)")
+        lo, if_mhz = l_band(ch["freq"], ch["pol"])
+        need_fs = int(ch["sr"] * 1000 * 1.25)
+        if args.fs < need_fs and not args.zorla:
+            print(f"{ch['ad']} GERCEK alim: SR {ch['sr']} kSym/s icin >= {need_fs/1e6:.1f} MS/s ornekleme gerekir.")
+            print(f"RTL-SDR en cok ~3.2 MS/s alabilir; IF {if_mhz} MHz (LO {lo}) secildi ama bu hizda tasiyici SIGMAZ.")
+            print("Secenekler:")
+            print("  1) Genis bantli SDR (HackRF/BladeRF/USRP): --gercek " + args.gercek + f" --fs {need_fs} --zorla")
+            print("  2) USB DVB-S2 tuner: tunerin TS'ini --cihaz-ts <cihaz/pipe> ile besle")
+            print("  3) Evde varsa SAT>IP: --satip-kesif")
+            return 2
+        args.rate = ch["fec"]
+        args.sr = ch["sr"] * 1000
+        source = rtl_sdr_source(if_mhz * 1_000_000, args.fs, args.gain)
+        APP.source_desc = (f"GERCEK {ch['ad']} {ch['freq']}{ch['pol']} "
+                           f"SR{ch['sr']} FEC{ch['fec']} IF {if_mhz}MHz LO{lo} FS={args.fs}")
+    elif args.cihaz_ts:
+        device_ts = args.cihaz_ts
+        APP.source_desc = f"Dogrudan tuner cihazi TS: {args.cihaz_ts}"
+    elif args.tum_kanallar_ts or args.tum_kanallar_iq:
         APP.multi = True
         APP.source_desc = ("Tum kanallar CANLI internetsiz: "
                            + ("dogrudan TS" if args.tum_kanallar_ts
@@ -979,7 +1019,11 @@ def main():
 
     out_file = open(args.cikti, "wb") if args.cikti else None
     APP.stop_event = threading.Event()
-    if APP.multi:
+    if device_ts is not None:
+        t = threading.Thread(target=ts_file_thread,
+                             args=(device_ts, out_file, 0.0, bool(args.ts_dongu)),
+                             daemon=True, name="cihaz")
+    elif APP.multi:
         for ch in KM.CHANNELS:
             hub = TsHub()
             APP.hubs[ch["slug"]] = hub
