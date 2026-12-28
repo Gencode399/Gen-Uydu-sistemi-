@@ -320,6 +320,7 @@ def make_handler():
                          f"</div></div>")
             st = APP.demod.stats if APP.demod else {}
             body = f"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<meta http-equiv="refresh" content="6">
 <title>GEN Uydu — Canlı Alıcı</title><style>
 body{{background:#0b1220;color:#e5edf7;font-family:system-ui,sans-serif;margin:24px}}
 h1{{font-size:20px}} .k{{background:#16233a;border-radius:10px;padding:12px 16px;margin:10px 0}}
@@ -344,10 +345,10 @@ pilot: {st.get('pilots')} · LDPC hatası: {st.get('ldpc_fail', 0)} · ffmpeg: {
             body = f"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
 <title>GEN Uydu — İzle</title><style>body{{background:#000;color:#fff;font-family:system-ui;margin:0}}
 video{{width:100%;height:100vh;background:#000}}</style></head><body>
-<video id="v" controls autoplay muted></video>
+<video id="v" controls autoplay muted playsinline></video>
 <script src="/hls.min.js"></script><script>
 var v=document.getElementById('v'), url='/kanal/{html.escape(n)}.m3u8';
-if (window.Hls && Hls.isSupported()) {{ var h=new Hls(); h.loadSource(url); h.attachMedia(v); }}
+if (window.Hls && Hls.isSupported()) {{ var h=new Hls({{liveSyncDurationCount:3}}); h.loadSource(url); h.attachMedia(v); h.on(Hls.Events.ERROR,function(e,d){{ if(d.fatal&&d.type===Hls.ErrorTypes.NETWORK_ERROR) h.startLoad(); }}); }}
 else if (v.canPlayType('application/vnd.apple.mpegurl')) {{ v.src=url; }}
 else {{ document.body.insertAdjacentHTML('beforeend','<p style="padding:16px">Bu tarayıcı HLS oynatamıyor; VLC ile /kanal/{html.escape(n)}.ts adresini açın.</p>'); }}
 </script></body></html>"""

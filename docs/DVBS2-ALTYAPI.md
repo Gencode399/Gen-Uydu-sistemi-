@@ -151,6 +151,8 @@ Canlı program `tools/canli_alici.py` bu akışı HTTP yayıncısına bağlar
 pip install numpy          # demo PNG için ayrıca imageio-ffmpeg (varsa)
 python3 tools/test_dvbs2.py        # gf / bch / ldpc / iq / stream bölümleri
 python3 tools/canli_alici.py --tarama   # IF bandı taşıyıcı taraması (rtl_sdr gerekir)
+python3 tools/model_yayin.py          # sıfırdan model TS + bozuk IQ üret
+python3 tools/canli_alici.py --dosya samples/model-yayin.raw --format uint8 --fs 2000000 --sr 1000000 --rate 3/4  # offline canlı oynatım
 python3 tools/test_dvbs2.py iq     # yalnızca IQ döngüsü (~10 sn)
 python3 tools/demo_goruntu.py      # görüntü IQ → PNG (SHA-256 kanıtlı)
 python3 tools/demo_yayin.py        # H.264 yayın IQ → TS → kare (SHA-256 kanıtlı)

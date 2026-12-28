@@ -233,6 +233,20 @@ transponderlar yerel SAT>IP sunucusundan (yine internetsiz) izlenir. Ayrıntı:
   --format uint8 --fs 2000000 --sr 1000000 --rate 3/4` → tarayıcıda
   `http://127.0.0.1:8080/`.
 
+### V7.1 — Kendi model yayını + offline tarayıcı oynatması
+
+- **`tools/model_yayin.py`** model yayınımızı **sıfırdan üretir**: ffmpeg
+  `testsrc2` (hareketli desen + zaman damgası, 640×360 H.264, 16 sn) →
+  `samples/model-yayin.ts` → kendi DVB-S2 vericimizle pilotlu/bozuk IQ
+  (`samples/model-yayin.raw`, üretilebilir dosya, gitignore'da).
+- **Kanıt karesi:** `samples/model-kare.png` — yukarıdaki zincirden (IQ →
+  canlı demodülasyon → kanal TS) çıkarılmış kare; zaman damgası
+  `00:00:02.000`, kare 50 kusursuz görünüyor.
+- **Offline oynatma:** HLS oynatıcısı (`tools/hls.min.js`, BSD/MIT —
+  hls.js) yerelde gömülü; CDN/internet gerekmez. Önizleme sayfası
+  (`/izle?n=1`) kanal listesini otomatik yeniler, video `playsinline`
+  ile mobilde de oynar.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)
