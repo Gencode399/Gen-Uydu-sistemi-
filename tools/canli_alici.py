@@ -38,6 +38,7 @@ from urllib.parse import urlparse, unquote
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import dvbs2 as D
+import kanal_modelleri as KM
 from tsparser import TsParser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -734,6 +735,9 @@ def main():
     ap.add_argument("--satip-pol", default="v")
     ap.add_argument("--satip-sr", type=int, default=30000)
     ap.add_argument("--satip-fec", default="34")
+    ap.add_argument("--kanal", help="kanal modeli slug (örn atv) — IQ dosyasi")
+    ap.add_argument("--kanallar", action="store_true",
+                    help="kanal katalogunu goster")
     ap.add_argument("--ts", help="Dogrudan TS dosyasi (uydu/DVB-S2 yok)")
     ap.add_argument("--ts-hiz", type=float, default=1.0,
                     help="TS pacing hizi (1=gercek zaman, 0=pacing yok)")
@@ -745,6 +749,11 @@ def main():
     if args.tarama:
         return run_scan(args)
 
+    if args.kanallar:
+        KM.print_list()
+        print("\nIQ modeli:  --kanal <slug>   Dogrudan TS: --ts samples/<slug>-model.ts --ts-dongu")
+        return 0
+
     satip_url_str = None
     ts_direct = None
     if args.satip_host:
@@ -754,10 +763,15 @@ def main():
         APP.source_desc = (f"SAT>IP {args.satip_host} "
                            f"{args.satip_freq}{args.satip_pol.upper()} "
                            f"SR{args.satip_sr} FEC{args.satip_fec}")
-    elif args.trt1_model:
-        args.fs, args.sr, args.rate = 2000000, 1000000, "3/4"
-        source = file_source(TRT1_MODEL_RAW, "uint8")
-        APP.source_desc = (f"TRT 1 ozel modeli (11794V, IF 1194MHz olcekli) "
+    elif args.kanal or args.trt1_model:
+        slug = args.kanal or "trt1"
+        ch = KM.by_slug(slug)
+        if ch is None:
+            ap.error(f"bilinmeyen kanal '{slug}' (bkz: --kanallar)")
+        args.fs, args.sr, args.rate = KM.MODEL_FS, KM.MODEL_SR, ch["fec"]
+        source = file_source(KM.raw_path(ch), "uint8")
+        APP.source_desc = (f"{ch['ad']} modeli (IQ) "
+                           f"{ch['freq']}{ch['pol']} SR{ch['sr']} FEC{ch['fec']} "
                            f"FS={args.fs} SR={args.sr} MODCOD={args.rate}")
     elif args.ts:
         ts_direct = args.ts

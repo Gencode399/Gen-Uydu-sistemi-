@@ -14,7 +14,13 @@
         android:name="android.hardware.usb.host"
         android:required="false" />
 
+    <!-- Android TV / Google TV: dokunmatik gerekmez, kumandayla tam calisir -->
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+
     <application
+        android:banner="@drawable/tv_banner"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.GenUydu"

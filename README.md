@@ -295,6 +295,26 @@ unshare -rn python3 tools/test_offline.py --izolasyon   # tam izolasyon testi
 python3 tools/test_offline.py                           # normal modda ayni kontroller
 ```
 
+## V8 — Tüm kanallar tek tek + TV/tablet arayüzü + APK (CI)
+
+- **11 kanal, tek tek modellendi** (`tools/kanal_modelleri.py`):
+  TRT 1, TRT Spor, TRT Çocuk, TRT Belgesel (11794V30000 3/4),
+  TRT 2 (11958V27500 5/6), TRT Haber (12226V27500 3/4),
+  ATV (12207H27500 3/4), Show TV (12303V27500 3/4),
+  Kanal D (12245H27500 5/6), Star TV + TLC (12015H27500 3/4).
+  Her biri kanala özel renk + logo + frekans etiketiyle:
+  `samples/<slug>-model.ts`, `<slug>-kare.png`, `<slug>-model.raw`.
+  Oynat: `--kanal <slug>` (IQ) veya `--ts samples/<slug>-model.ts --ts-dongu`.
+  Katalog: `--kanallar`.
+- **TV/tablet arayüzü** (Android): cihaz formu algılanır —
+  TV'de kumanda odaklı büyük kartlar (odak ölçeği + turuncu kenarlık,
+  overscan payı, leanback + banner), tablette yan menü + kart ızgarası,
+  telefonda alt çubuk + kanal listesi. Tek APK üç forma da uyarlanır.
+- **APK derlemesi otomasyonda**: `.github/workflows/build-apk.yml`
+  her gönderimde birim testlerini koşar, debug + release APK üretip
+  artefakt olarak yükler. Sandbox'ta JDK/SDK olmadığından derleme
+  GitHub üzerinde yapılır; artefakt "gen-uydu-apk" adıyla indirilebilir.
+
 ## Yol haritası
 
 - Android TV **TvInputService** (TV'nin kendi kanal listesinde Gen Uydu kanalları)

@@ -23,6 +23,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,12 +38,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.genuydu.receiver.data.UyduDb
 import com.genuydu.receiver.ui.ChannelsScreen
+import com.genuydu.receiver.ui.FormFactor
 import com.genuydu.receiver.ui.GenUyduTheme
 import com.genuydu.receiver.ui.LiveTvScreen
 import com.genuydu.receiver.ui.ReceiverState
@@ -49,6 +53,8 @@ import com.genuydu.receiver.ui.ScanScreen
 import com.genuydu.receiver.ui.SettingsScreen
 import com.genuydu.receiver.ui.SourceBadge
 import com.genuydu.receiver.ui.TranspondersScreen
+import com.genuydu.receiver.ui.formFactorOf
+import com.genuydu.receiver.ui.isLargeScreen
 import com.genuydu.receiver.data.SourceType
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,6 +68,14 @@ private enum class Tab(val label: String) {
     SCAN("Tarama"),
     FREQUENCIES("Frekanslar"),
     SETTINGS("Ayarlar")
+}
+
+private fun tabIcon(t: Tab): ImageVector = when (t) {
+    Tab.LIVE -> Icons.Filled.Home
+    Tab.CHANNELS -> Icons.Filled.List
+    Tab.SCAN -> Icons.Filled.Search
+    Tab.FREQUENCIES -> Icons.Filled.Build
+    Tab.SETTINGS -> Icons.Filled.Settings
 }
 
 class MainActivity : ComponentActivity() {
@@ -82,6 +96,7 @@ class MainActivity : ComponentActivity() {
                 val context = LocalContext.current
                 val db = remember { UyduDb(context) }
                 val state = remember { ReceiverState(context, db) }
+                val form = remember(context) { formFactorOf(context) }
                 var tab by rememberSaveable { mutableStateOf(Tab.LIVE) }
 
                 // TV ana ekran kartından gelindiyse ilgili kanalı aç.
@@ -116,44 +131,62 @@ class MainActivity : ComponentActivity() {
                     onDispose { state.release() }
                 }
 
+                // Uyarlanabilir iskelet: telefon=alt cubuk, tablet/TV=yan menu.
+                // TV'de ust bar gizlenir (kumanda odakli, genis alan birakilir).
                 Scaffold(
-                    topBar = { TopBar(state) },
+                    topBar = { if (form != FormFactor.TV) TopBar(state) },
                     bottomBar = {
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                            Tab.entries.forEach { t ->
-                                NavigationBarItem(
-                                    selected = tab == t,
-                                    onClick = { tab = t },
-                                    icon = {
-                                        Icon(
-                                            when (t) {
-                                                Tab.LIVE -> Icons.Filled.Home
-                                                Tab.CHANNELS -> Icons.Filled.List
-                                                Tab.SCAN -> Icons.Filled.Search
-                                                Tab.FREQUENCIES -> Icons.Filled.Build
-                                                Tab.SETTINGS -> Icons.Filled.Settings
-                                            },
-                                            contentDescription = t.label
-                                        )
-                                    },
-                                    label = { Text(t.label) }
-                                )
+                        if (form == FormFactor.PHONE) {
+                            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                                Tab.entries.forEach { t ->
+                                    NavigationBarItem(
+                                        selected = tab == t,
+                                        onClick = { tab = t },
+                                        icon = {
+                                            Icon(
+                                                tabIcon(t),
+                                                contentDescription = t.label
+                                            )
+                                        },
+                                        label = { Text(t.label) }
+                                    )
+                                }
                             }
                         }
                     }
                 ) { padding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(padding)
-                            .background(MaterialTheme.colorScheme.background)
-                    ) {
-                        when (tab) {
-                            Tab.LIVE -> LiveTvScreen(state)
-                            Tab.CHANNELS -> ChannelsScreen(state) { tab = Tab.LIVE }
-                            Tab.SCAN -> ScanScreen(state)
-                            Tab.FREQUENCIES -> TranspondersScreen(state)
-                            Tab.SETTINGS -> SettingsScreen(state)
+                    Row(modifier = Modifier.fillMaxSize().padding(padding)) {
+                        if (form.isLargeScreen) {
+                            NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                                Spacer(Modifier.height(12.dp))
+                                Tab.entries.forEach { t ->
+                                    NavigationRailItem(
+                                        selected = tab == t,
+                                        onClick = { tab = t },
+                                        icon = {
+                                            Icon(
+                                                tabIcon(t),
+                                                contentDescription = t.label
+                                            )
+                                        },
+                                        label = { Text(t.label) }
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                        ) {
+                            when (tab) {
+                                Tab.LIVE -> LiveTvScreen(state)
+                                Tab.CHANNELS -> ChannelsScreen(state) { tab = Tab.LIVE }
+                                Tab.SCAN -> ScanScreen(state)
+                                Tab.FREQUENCIES -> TranspondersScreen(state)
+                                Tab.SETTINGS -> SettingsScreen(state)
+                            }
                         }
                     }
                 }

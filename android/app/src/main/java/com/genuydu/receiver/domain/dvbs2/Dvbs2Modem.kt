@@ -5,6 +5,9 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.atan2
+import kotlin.math.round
+import kotlin.math.roundToInt
 
 /**
  * DVB-S2 QPSK modem çekirdeği — Python referansının (tools/dvbs2.py) birebir

@@ -42,7 +42,7 @@ object Presets {
         transponders = listOf(
             PresetTransponder(
                 11794, Polarization.V, 30000, Fec.FEC_3_4, "TRT HD Paketi",
-                listOf("TRT 1 HD", "TRT Spor HD", "TRT Belgesel HD", "TRT Çocuk", "TRT 2 HD", "TRT Haber HD")
+                listOf("TRT 1 HD", "TRT Spor HD", "TRT Belgesel HD", "TRT Çocuk HD", "TRT Genç", "TRT Diyanet Çocuk")
             ),
             PresetTransponder(
                 11767, Polarization.V, 15000, Fec.FEC_3_4, "TRT 4K",
